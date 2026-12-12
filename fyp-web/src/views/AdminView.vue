@@ -139,6 +139,10 @@
         </el-card>
       </el-tab-pane>
 
+      <el-tab-pane label="模型对照" name="backtest" lazy>
+        <ModelComparison />
+      </el-tab-pane>
+
       <el-tab-pane label="数据导入" name="import">
         <el-card>
           <el-row :gutter="16" class="stat-row">
@@ -152,9 +156,58 @@
             <el-button type="primary" :loading="refreshing" @click="onRefreshMajorStats">重建专业聚合表（major_stats）</el-button>
             <el-button @click="loadImportStatus">刷新状态</el-button>
           </div>
-          <el-alert type="info" :closable="false" show-icon
-                    title="数据导入流程：scripts/import_data.py（arrow→MySQL，招生计划导入时自动去重）→ scripts/refresh_major_stats.py（重建聚合表）。本页“重建专业聚合表”等价于后者。" />
           <p class="note">{{ importStatus.note }}</p>
+        </el-card>
+        <el-card class="chart-card">
+          <template #header>
+            <div class="card-header">
+              <strong>各批次数据核对</strong>
+              <div class="toolbar">
+                <el-select v-model="auditQuery.province" aria-label="核对省份" style="width:110px">
+                  <el-option v-for="p in provinces" :key="p" :value="p" />
+                </el-select>
+                <el-input-number v-model="auditQuery.examYear" aria-label="核对年份" :min="2000" :max="2100" :precision="0" />
+              </div>
+            </div>
+          </template>
+          <el-table v-loading="auditLoading" :data="auditRows" max-height="420" border stripe
+                    empty-text="该省份、年份暂无覆盖记录">
+            <el-table-column prop="category" label="科类" width="120" />
+            <el-table-column prop="batch" label="批次" min-width="140" />
+            <el-table-column v-for="(label, key) in datasets" :key="key" :label="label" min-width="150">
+              <template #default="{ row }">
+                <el-tooltip v-if="row[key]" :content="row[key].note || '覆盖范围待核验'">
+                  <div>
+                    {{ formatNum(row[key].recordCount) }} 条
+                    <el-tag v-if="Number(row[key].incomplete)" type="warning" size="small">缺字段 {{ formatNum(row[key].incomplete) }}</el-tag>
+                    <div class="scope-label">{{ coverageLabel(row[key].scopeStatus) }}</div>
+                  </div>
+                </el-tooltip>
+                <span v-else class="scope-label">未收录</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="auditRows.some(row => row.control_line)" label="分类型控制线" width="135">
+              <template #default="{ row }">{{ row.control_line ? formatNum(row.control_line.recordCount) + ' 条' : '—' }}</template>
+            </el-table-column>
+          </el-table>
+          <p class="note">记录数按批次统计，覆盖状态按省份、年份、科类汇总。缺字段统计计划人数、录取或投档的最低分及位次、分段控制线，零投档除外。部分批次不单独发布分段表。</p>
+        </el-card>
+        <el-card class="chart-card">
+          <template #header>最近导入与核验</template>
+          <el-table :data="importStatus.imports || []" max-height="330" stripe empty-text="暂无导入记录">
+            <el-table-column label="时间" width="180">
+              <template #default="{ row }">{{ formatDateTime(row.importedAt) }}</template>
+            </el-table-column>
+            <el-table-column prop="note" label="来源及范围" min-width="270" />
+            <el-table-column prop="rowCount" label="核验条数" width="100" />
+            <el-table-column label="来源" width="120">
+              <template #default="{ row }">
+                <a v-if="/^https?:\/\//i.test(row.sourceUrl)" :href="row.sourceUrl" target="_blank" rel="noopener noreferrer">查看原件</a>
+                <span v-else>本地核验</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="sha256" label="SHA-256" width="142" show-overflow-tooltip />
+          </el-table>
         </el-card>
       </el-tab-pane>
     </el-tabs>
@@ -162,6 +215,7 @@
 </template>
 
 <script setup>
+import ModelComparison from '../components/ModelComparison.vue'
 import { provinces } from '../composables/useExamScope'
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -173,7 +227,7 @@ import { formatDateTime } from '../utils/format'
 import { maxScoreFor } from '../utils/score'
 import { useAuthStore } from '../stores/auth'
 import {
-  getConfigs, getDataStats, getImportStatus, getTrend, getTrendOptions, getUserStats, listUsers,
+  getConfigs, getDataStats, getImportStatus, getBatchCoverage, getTrend, getTrendOptions, getUserStats, listUsers,
   refreshMajorStats, resetUserPassword, updateConfigs, updateUserStatus
 } from '../api/admin'
 
@@ -219,6 +273,35 @@ const savingConfig = ref(false)
 
 const importStatus = ref({})
 const refreshing = ref(false)
+const auditQuery = reactive({ province: '广东', examYear: 2026 })
+const datasets = { plan: '分专业计划', school_score: '院校投档', major_score: '专业录取', ranking: '一分一段' }
+const auditRows = ref([])
+const auditLoading = ref(false)
+let auditSeq = 0
+async function loadCoverage() {
+  const seq = ++auditSeq
+  if (activeTab.value !== 'import' || !auditQuery.examYear) {
+    auditLoading.value = false
+    return
+  }
+  auditLoading.value = true
+  try {
+    const records = await getBatchCoverage({ ...auditQuery })
+    if (seq !== auditSeq) return
+    const groups = new Map()
+    for (const row of records) {
+      const key = JSON.stringify([row.category, row.batch])
+      if (!groups.has(key)) groups.set(key, { category: row.category, batch: row.batch })
+      groups.get(key)[row.dataset] = row
+    }
+    auditRows.value = [...groups.values()]
+  } catch {
+    if (seq === auditSeq) auditRows.value = []
+  } finally {
+    if (seq === auditSeq) auditLoading.value = false
+  }
+}
+watch([activeTab, auditQuery], loadCoverage)
 
 function formatNum(v) {
   if (v === null || v === undefined) return '—'
@@ -390,6 +473,7 @@ async function onSaveConfigs() {
 
 async function loadImportStatus() {
   importStatus.value = await getImportStatus()
+  if (activeTab.value === 'import') await loadCoverage()
 }
 
 async function onRefreshMajorStats() {
@@ -431,6 +515,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.scope-label {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
 .stat-row {
   margin-bottom: 16px;
 }

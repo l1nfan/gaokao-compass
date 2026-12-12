@@ -68,7 +68,7 @@
         </el-form-item>
       </el-form>
       <el-alert type="info" :closable="false" show-icon
-                title="数据说明：专业粒度录取数据；“批次线/线差”由一分一段表的批次控制线计算得出。" />
+                title="线差按批次控制线计算。标有“专业投档”的最低分和位次来自专业投档表，推算区间和专业投档数据均不参与概率计算。" />
     </el-card>
 
     <el-card>
@@ -84,6 +84,7 @@
         <el-table-column label="专业名称" min-width="150">
           <template #default="{ row }">
             <el-link type="primary" @click="goMajor(row)">{{ row.majorName }}</el-link>
+            <el-tag v-if="row.majorNote?.includes('专业投档口径')" size="small" type="warning">专业投档</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="专业组" width="86">
@@ -101,8 +102,14 @@
         <el-table-column label="最低分" width="78">
           <template #default="{ row }">{{ display(row.minScore) }}</template>
         </el-table-column>
-        <el-table-column label="最低位次" width="96">
-          <template #default="{ row }">{{ display(row.minRank) }}</template>
+        <el-table-column label="最低位次" min-width="130">
+          <template #default="{ row }">
+            <el-tooltip v-if="row.minRank == null && row.estimatedRankRange"
+                        content="按同省、同年、同科类、同批次的一分一段表推算同分区间。位次筛选和概率模型仅使用已公布位次。">
+              <span class="sub">{{ row.estimatedRankRange }}（推算）</span>
+            </el-tooltip>
+            <span v-else>{{ display(row.minRank) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="批次线" width="78">
           <template #default="{ row }">{{ display(row.controlLine) }}</template>

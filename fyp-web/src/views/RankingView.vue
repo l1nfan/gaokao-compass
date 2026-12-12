@@ -2,7 +2,7 @@
   <div>
     <el-card class="filter-card">
       <template #header>
-        <div class="card-title">一分一段查询 <span class="sub">（模块5 · 分数↔位次双向换算基础数据）</span></div>
+        <div class="card-title">一分一段与批次控制线</div>
       </template>
       <el-form :model="query" inline label-width="70px" @submit.prevent>
         <el-form-item label="考生省份">
@@ -21,66 +21,60 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="refreshAll">查询</el-button>
+          <el-button type="primary" @click="refreshAll()">查询</el-button>
         </el-form-item>
       </el-form>
       <el-alert v-if="!loading && !query.category" type="info" :closable="false"
                 title="该省份和年份暂无一分一段数据，请切换年份或省份。" />
+      <el-alert v-else-if="!loading && controlsOnly" type="info" :closable="false"
+                title="该年份和科类仅收录批次控制线，暂无一分一段表，无法换算分数与位次。" />
+      <el-alert v-else-if="!loading && controlSource && query.province === '新疆'" type="info" :closable="false"
+                title="批次控制线按计划类型列出。现有分段未标明计划类型，请用考试机构公布的本人位次填报。" />
       <div class="control-lines" v-if="controlLines.length">
-        <span class="cl-label">批次控制线：</span>
+        <span class="cl-label">批次控制线</span>
         <el-tag v-for="c in controlLines" :key="c.batch" type="warning" effect="plain" class="cl-tag">
           {{ controlLineLabel(c) }}
         </el-tag>
+        <el-link v-if="controlSource" :href="controlSource" target="_blank" rel="noopener noreferrer" type="primary">
+          查看控制线来源
+        </el-link>
       </div>
     </el-card>
 
-    <el-row :gutter="16">
-      <el-col :span="12">
+    <el-row v-if="!controlsOnly" :gutter="16">
+      <el-col v-for="card in conversions" :key="card.field" :span="24" :md="12">
         <el-card class="convert-card">
-          <template #header>分数查位次</template>
+          <template #header>
+            <div class="table-header">
+              <span>{{ card.source }}查{{ card.target }}</span>
+              <span class="last-query" role="status">
+                <template v-if="card.last && card.last.value !== card.value">上次查询 {{ card.last.value }} {{ card.unit }}</template>
+                <template v-else-if="card.failed">本次查询未成功</template>
+              </span>
+            </div>
+          </template>
           <div class="convert-row">
-            <el-input-number v-model="scoreQuery.score" :min="0" :max="maxScoreFor(query.province)" :controls="false"
-                             placeholder="输入分数" style="width: 130px" />
-            <span class="unit">分</span>
-            <el-button type="primary" :disabled="!scopeReady" :loading="scoreQuery.loading" @click="doScoreToRank">查询位次</el-button>
+            <el-input-number v-model="card.value" :min="card.field === 'score' ? 0 : 1"
+                             :max="card.field === 'score' ? maxScoreFor(query.province) : undefined" :controls="false"
+                             :placeholder="'输入' + card.source" @keyup.enter="convert(card)" />
+            <span class="unit">{{ card.unit }}</span>
+            <el-button type="primary" :disabled="!scopeReady" :loading="card.loading" @click="convert(card)">
+              查询{{ card.target }}
+            </el-button>
           </div>
-          <el-descriptions v-if="scoreQuery.result" :column="2" border class="result">
-            <el-descriptions-item label="分数段">{{ display(scoreQuery.result.score) }}</el-descriptions-item>
-            <el-descriptions-item label="位次区间">{{ display(scoreQuery.result.rankRange) }}</el-descriptions-item>
-            <el-descriptions-item label="最低位次">{{ display(scoreQuery.result.cumulativeCount) }}</el-descriptions-item>
-            <el-descriptions-item label="本段人数">{{ display(scoreQuery.result.segmentCount) }}</el-descriptions-item>
-            <el-descriptions-item label="批次">{{ display(scoreQuery.result.batch, '暂无') }}</el-descriptions-item>
-            <el-descriptions-item label="批次线">{{ display(scoreQuery.result.controlLine) }}</el-descriptions-item>
+          <el-descriptions :column="2" border class="result" :aria-busy="card.loading">
+            <el-descriptions-item v-for="[label, key] in card.fields" :key="key" :label="label">
+              {{ card.last ? display(card.last.data[key], key === 'batch' ? '暂无' : '未公布') : '—' }}
+            </el-descriptions-item>
           </el-descriptions>
-          <el-empty v-else description="输入分数后查询全省位次" :image-size="50" />
-        </el-card>
-      </el-col>
-      <el-col :span="12">
-        <el-card class="convert-card">
-          <template #header>位次查分数</template>
-          <div class="convert-row">
-            <el-input-number v-model="rankQuery.rank" :min="1" :controls="false"
-                             placeholder="输入位次" style="width: 140px" />
-            <span class="unit">名</span>
-            <el-button type="primary" :disabled="!scopeReady" :loading="rankQuery.loading" @click="doRankToScore">查询分数</el-button>
-          </div>
-          <el-descriptions v-if="rankQuery.result" :column="2" border class="result">
-            <el-descriptions-item label="对应分数段">{{ display(rankQuery.result.score) }}</el-descriptions-item>
-            <el-descriptions-item label="位次区间">{{ display(rankQuery.result.rankRange) }}</el-descriptions-item>
-            <el-descriptions-item label="本段人数">{{ display(rankQuery.result.segmentCount) }}</el-descriptions-item>
-            <el-descriptions-item label="累计人数">{{ display(rankQuery.result.cumulativeCount) }}</el-descriptions-item>
-            <el-descriptions-item label="批次">{{ display(rankQuery.result.batch, '暂无') }}</el-descriptions-item>
-            <el-descriptions-item label="批次线">{{ display(rankQuery.result.controlLine) }}</el-descriptions-item>
-          </el-descriptions>
-          <el-empty v-else description="输入位次后查询对应分数段" :image-size="50" />
         </el-card>
       </el-col>
     </el-row>
 
-    <el-card>
+    <el-card v-if="!controlsOnly">
       <template #header>
         <div class="table-header">
-          <span>一分一段表 <span class="sub">{{ query.province }} {{ query.examYear }} {{ query.category }}</span></span>
+          <span>一分一段表 <span class="sub">{{ tableScope.province }} {{ tableScope.examYear }} {{ tableScope.category }}</span></span>
           <el-tag size="small" type="info" effect="plain">共 {{ total }} 个分数段</el-tag>
         </div>
       </template>
@@ -127,7 +121,7 @@
 <script setup>
 import { defaultYear } from '../composables/useExamScope'
 import SearchPagination from '../components/SearchPagination.vue'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   getControlLines, getRankingPage, getRankingOptions, getRankToScore, getScoreToRank
@@ -137,7 +131,11 @@ import { maxScoreFor } from '../utils/score'
 
 const options = reactive({ provinces: [], years: [], categories: [], batches: [] })
 const query = reactive({ province: '广东', examYear: defaultYear, category: '物理类' })
+const tableScope = ref({ ...query })
 const controlLines = ref([])
+// 科类的 count 只统计一分一段，控制线单独入库，不可据此推算位次。
+const controlsOnly = computed(() => options.categories.find(o => o.value === query.category)?.count === 0)
+const controlSource = computed(() => controlLines.value.find(c => c.sourceUrl?.startsWith('https://'))?.sourceUrl)
 
 const page = ref(1)
 const size = ref(20)
@@ -145,15 +143,32 @@ const total = ref(0)
 const records = ref([])
 const loading = ref(false)
 
-const scoreQuery = reactive({ score: 600, result: null, loading: false })
-const rankQuery = reactive({ rank: 10000, result: null, loading: false })
-
 const scopeReady = ref(false)
 let scopeSeq = 0
 let tableSeq = 0
 let controlSeq = 0
-let scoreSeq = 0
-let rankSeq = 0
+const conversions = reactive([
+  {
+    field: 'score', value: 600, source: '分数', target: '位次', unit: '分', lookup: getScoreToRank,
+    fields: [['分数段', 'score'], ['位次区间', 'rankRange'], ['最低位次', 'cumulativeCount'],
+      ['本段人数', 'segmentCount'], ['批次', 'batch'], ['批次线', 'controlLine']]
+  },
+  {
+    field: 'rank', value: 10000, source: '位次', target: '分数', unit: '名', lookup: getRankToScore,
+    fields: [['对应分数段', 'score'], ['位次区间', 'rankRange'], ['本段人数', 'segmentCount'],
+      ['累计人数', 'cumulativeCount'], ['批次', 'batch'], ['批次线', 'controlLine']]
+  }
+].map(card => ({ ...card, seq: 0, last: null, loading: false, failed: false })))
+
+// 编辑仅取消在途请求，已完成的结果始终和当时的输入一起显示。
+function cancelConversion(card) {
+  card.seq++
+  card.loading = false
+  card.failed = false
+}
+for (const card of conversions) {
+  watch(() => card.value, () => cancelConversion(card), { flush: 'sync' })
+}
 
 async function loadOptions(seq) {
   const data = await getRankingOptions({
@@ -175,7 +190,6 @@ async function loadOptions(seq) {
 async function loadControlLines() {
   const seq = ++controlSeq
   const request = { ...query }
-  controlLines.value = []
   try {
     const data = await getControlLines(request)
     if (seq === controlSeq) {
@@ -193,13 +207,14 @@ async function loadTable() {
   const seq = ++tableSeq
   const request = { ...query, page: page.value, size: size.value }
   loading.value = true
-  // 先清空旧科类数据，避免切换科类后旧表格内容继续显示
-  records.value = []
   try {
     const data = await getRankingPage(request)
     if (seq !== tableSeq) return
+    tableScope.value = request
     records.value = data.records || []
     total.value = data.total || 0
+  } catch {
+    if (seq === tableSeq) clearTable()
   } finally {
     if (seq === tableSeq) {
       loading.value = false
@@ -214,47 +229,51 @@ function controlLineLabel(item) {
   return line === '' ? `${batch} 未公布` : `${batch} ${line} 分`
 }
 
-async function refreshAll() {
+function clearTable() {
+  records.value = []
+  total.value = 0
+  tableScope.value = { ...query }
+}
+
+async function refreshAll(scopeChanged = false) {
   // 在等待新选项时就让上一范围的请求失效，避免旧记录与新表头同时出现。
   const seq = ++scopeSeq
   tableSeq++
   controlSeq++
-  scoreSeq++
-  rankSeq++
+  for (const card of conversions) {
+    cancelConversion(card)
+    if (scopeChanged) card.last = null
+  }
   scopeReady.value = false
   loading.value = true
-  records.value = []
-  total.value = 0
-  controlLines.value = []
+  if (scopeChanged) controlLines.value = []
   page.value = 1
-  scoreQuery.result = null
-  rankQuery.result = null
-  scoreQuery.loading = false
-  rankQuery.loading = false
   try {
     await loadOptions(seq)
   } catch {
-    if (seq === scopeSeq) loading.value = false
+    if (seq === scopeSeq) {
+      clearTable()
+      loading.value = false
+    }
     return
   }
   if (seq !== scopeSeq) return
-  if (!query.category) {
-    loading.value = false
+  if (!query.category || controlsOnly.value) {
+    clearTable()
+    if (controlsOnly.value) await loadControlLines()
+    if (seq === scopeSeq) loading.value = false
     return
   }
   scopeReady.value = true
   const tasks = [loadControlLines(), loadTable()]
-  if (scoreQuery.score !== null && scoreQuery.score !== undefined) {
-    tasks.push(doScoreToRank())
-  }
-  if (rankQuery.rank !== null && rankQuery.rank !== undefined) {
-    tasks.push(doRankToScore())
+  for (const card of conversions) {
+    if (card.value != null) tasks.push(convert(card))
   }
   await Promise.allSettled(tasks)
 }
 
 function onScopeChange() {
-  refreshAll()
+  refreshAll(true)
 }
 
 function onSizeChange() {
@@ -262,55 +281,23 @@ function onSizeChange() {
   loadTable()
 }
 
-async function doScoreToRank() {
-  if (!scopeReady.value) return
-  if (scoreQuery.score === null || scoreQuery.score === undefined) {
-    ElMessage.warning('请输入分数')
+async function convert(card) {
+  if (!scopeReady.value || card.loading) return
+  const { value, field } = card
+  if (!Number.isInteger(value) || (field === 'rank' && value < 1)) {
+    ElMessage.warning(field === 'score' ? '请输入整数分数' : '请输入大于零的整数位次')
     return
   }
-  const seq = ++scoreSeq
-  const request = { ...query, score: scoreQuery.score }
-  scoreQuery.loading = true
-  scoreQuery.result = null
+  const seq = ++card.seq
+  card.loading = true
+  card.failed = false
   try {
-    const data = await getScoreToRank(request)
-    if (seq === scoreSeq) {
-      scoreQuery.result = data
-    }
-  } catch (e) {
-    if (seq === scoreSeq) {
-      scoreQuery.result = null
-    }
+    const data = await card.lookup({ ...query, [field]: value })
+    if (seq === card.seq) card.last = data ? { value, data } : null
+  } catch {
+    if (seq === card.seq) card.failed = true
   } finally {
-    if (seq === scoreSeq) {
-      scoreQuery.loading = false
-    }
-  }
-}
-
-async function doRankToScore() {
-  if (!scopeReady.value) return
-  if (!rankQuery.rank || rankQuery.rank < 1) {
-    ElMessage.warning('请输入位次')
-    return
-  }
-  const seq = ++rankSeq
-  const request = { ...query, rank: rankQuery.rank }
-  rankQuery.loading = true
-  rankQuery.result = null
-  try {
-    const data = await getRankToScore(request)
-    if (seq === rankSeq) {
-      rankQuery.result = data
-    }
-  } catch (e) {
-    if (seq === rankSeq) {
-      rankQuery.result = null
-    }
-  } finally {
-    if (seq === rankSeq) {
-      rankQuery.loading = false
-    }
+    if (seq === card.seq) card.loading = false
   }
 }
 
@@ -347,7 +334,7 @@ onMounted(async () => {
   margin-left: 6px;
 }
 .control-lines {
-  margin-top: 4px;
+  margin-top: 12px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -364,14 +351,23 @@ onMounted(async () => {
   margin-bottom: 16px;
   min-height: 250px;
 }
-.convert-card :deep(.el-card__body) {
-  min-height: 190px;
+.last-query {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
 }
 .convert-row {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
+}
+.convert-row .el-input-number {
+  width: 140px;
+  min-width: 0;
+}
+.convert-row .el-button {
+  width: 110px;
 }
 .unit {
   color: #909399;
@@ -384,6 +380,25 @@ onMounted(async () => {
 .result :deep(table) {
   width: 100%;
   table-layout: fixed;
+}
+.result :deep(.el-descriptions__table.is-bordered .el-descriptions__cell) {
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+/* 六位数的位次区间需要比其他列更宽。 */
+.result :deep(.el-descriptions__cell:nth-child(4)) {
+  width: 30%;
+}
+@media (max-width: 535px) {
+  .result :deep(.el-descriptions__table.is-bordered .el-descriptions__cell) {
+    font-size: 13px;
+    padding: 4px;
+    height: 56px;
+    word-break: break-all;
+  }
+  .result :deep(.el-descriptions__cell:nth-child(4)) {
+    width: 34%;
+  }
 }
 .historical-list {
   display: flex;

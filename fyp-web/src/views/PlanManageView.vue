@@ -12,6 +12,8 @@
                          :label="`${p.name}（${p.status === 'CONFIRMED' ? '已确认' : '草稿'}）`" :value="p.id" />
             </el-select>
             <el-button @click="loadAssessment">刷新</el-button>
+            <el-button v-if="auth.isLoggedIn" type="primary" :disabled="toolbarDisabled || !assessment"
+                       @click="optimizationPlanId = selectedPlanId">一键优化</el-button>
             <el-button :disabled="readOnly" @click="onRename">重命名</el-button>
             <el-button :disabled="toolbarDisabled" @click="onDuplicate">复制方案</el-button>
             <el-button type="warning" plain :disabled="toolbarDisabled" @click="openShare">分享方案</el-button>
@@ -161,6 +163,9 @@
       </el-tab-pane>
     </el-tabs>
 
+    <PlanOptimizationDialog v-if="optimizationPlanId" :plan-id="optimizationPlanId"
+                            @close="optimizationPlanId = null" @applied="onOptimized" />
+
     <el-dialog v-model="childDialogVisible" title="孩子方案评估（只读）" width="82%">
       <template v-if="childAssessment">
         <PlanSummary :plan="childAssessment" />
@@ -212,6 +217,7 @@
 import { riskTagType, averageText, coverageText, orderText } from '../utils/plan'
 import PlanSummary from '../components/PlanSummary.vue'
 import PlanItems from '../components/PlanItems.vue'
+import PlanOptimizationDialog from '../components/PlanOptimizationDialog.vue'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
@@ -232,6 +238,7 @@ const activeTab = ref('assessment')
 const plans = ref([])
 const selectedPlanId = ref(null)
 const assessment = ref(null)
+const optimizationPlanId = ref(null)
 const busy = ref(false)
 const toolbarDisabled = computed(() => busy.value || (auth.isLoggedIn && !selectedPlanId.value))
 const readOnly = computed(() => toolbarDisabled.value || assessment.value?.status === 'CONFIRMED'
@@ -355,6 +362,14 @@ async function onRename() {
   } finally {
     busy.value = false
   }
+}
+
+async function onOptimized(draft) {
+  optimizationPlanId.value = null
+  plans.value = [draft, ...plans.value]
+  selectedPlanId.value = draft.id
+  ElMessage.success('已生成优化草稿，原方案已保留')
+  await loadAssessment()
 }
 
 async function onDuplicate() {

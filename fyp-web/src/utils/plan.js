@@ -25,6 +25,17 @@ export function bucketType(bucket) {
   return ({ 冲: 'danger', 稳: 'warning', 保: 'success' })[bucket] || 'info'
 }
 
+// 分档按未取整值判定。四舍五入跨过分界线时直接标注所在一侧，避免把“冲”显示成已经达到稳档。
+export function bucketPercent(percent, bucket, thresholds) {
+  if (percent == null) return '—'
+  const upper = bucket === '冲' ? thresholds?.thresholdWen : bucket === '稳' ? thresholds?.thresholdBao : null
+  const lower = bucket === '保' ? thresholds?.thresholdBao : bucket === '稳' ? thresholds?.thresholdWen : null
+  const boundary = value => Number((value * 100).toFixed(6))
+  if (upper != null && percent >= boundary(upper)) return '<' + boundary(upper) + '%'
+  if (lower != null && percent < boundary(lower)) return '≥' + boundary(lower) + '%'
+  return percent + '%'
+}
+
 export function bucketColor(bucket) {
   return ({ 冲: '#f56c6c', 稳: '#e6a23c', 保: '#67c23a' })[bucket] || '#909399'
 }

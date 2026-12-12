@@ -41,11 +41,59 @@ async function select(page, locator, text) {
 }
 const field = (page, label) => page.locator('.el-form-item').filter({ has: page.locator('label', { hasText: new RegExp('^' + label + '$') }) })
 
-test('修改分数立即使旧推荐失效，新方案使用本次返回的成绩，标签兼容布尔值和数字', async ({ page }) => {
-  let created
+test('部分计划单列历史参考，不计入分档，缺少两年时仍能查历史门槛和对应资料', async ({ page }) => {
+  const empty = { items: [], count: 0 }
+  const history = { items: [{ schoolName: '旧校', majorName: '统计学', minRank: 32500, minScore: 599,
+    batch: '本科批', category: '物理类', examYear: 2025, majorGroup: '215', referenceOnly: true }],
+    count: 1, matchedCount: 1 }
+  let search = 0
+  const queries = []
   await setup(page, {
+    '/data/coverage': [
+      { ...scope, dataset: 'plan', status: 'PARTIAL' },
+      { ...scope, examYear: 2025, dataset: 'plan', status: 'UNKNOWN' }
+    ],
+    '/data/major/page': (req, params) => {
+      const year = Number(params.get('examYear'))
+      queries.push(year)
+      return { records: [{ majorName: year === 2026 ? '网络安全' : '统计学' }] }
+    },
     '/recommend/recommendation': req => {
+      expect(req.postDataJSON().examYear).toBe(2026)
+      const pending = search++ ? empty : { count: 1, items: [{ schoolName: '新大学', majorName: '网络安全',
+        baseYear: 2025, baseMinRank: 33200, baseMinScore: 598, reason: '近三年可比的录取记录不足两年',
+        historyScope: '1 年（2025） · 跨年映射', mappedSources: ['2025 年 新大学 · 信息安全 · 本科批 · 207 组'] }] }
+      return { candidate, candidatePool: 1, planCoverage: 'PARTIAL', matchedCount: pending.count,
+        pendingCount: pending.count, historicalReferences: history, layers: { chong: empty, wen: empty, bao: empty, pending } }
+    }
+  })
+  await page.goto('/recommend')
+  const planned = page.locator('.layer-pending')
+  await expect(planned).toContainText('33200 位')
+  expect(queries.sort()).toEqual([2025, 2026])
+  await expect(page.getByText(/当年招生计划仅部分收录/)).toBeVisible()
+  await expect(planned).not.toContainText('模型概率')
+  await planned.getByText('查看跨年对应记录').click()
+  await expect(planned.getByText(/2025 年 新大学/)).toBeVisible()
+  const references = page.locator('.historical-references')
+  await references.locator('summary').click()
+  await expect(references.getByText(/统计学/)).toBeVisible()
+  await expect(references.getByRole('button')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '加入志愿表' })).toHaveCount(1)
+  await page.getByRole('button', { name: '生成推荐' }).click()
+  await expect(page.locator('.layer-card')).toHaveCount(0)
+  await expect(references.getByText(/32500 位/)).toBeVisible()
+  await expect(page.getByText('生成解读')).toHaveCount(0)
+})
+
+test('修改分数保留旧推荐并锁定操作，自动生成后新方案使用本次成绩', async ({ page }) => {
+  let created
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await setup(page, {
+    '/recommend/recommendation': async req => {
       const { score, rank } = req.postDataJSON()
+      if (score === 500) await delayed
       return { candidate: { ...candidate, score, rank: rank ?? 181455 },
         layers: { chong: { items: [] }, wen: { items: [] }, bao: { items: [item], count: 1 } } }
     },
@@ -63,15 +111,130 @@ test('修改分数立即使旧推荐失效，新方案使用本次返回的成�
   const score = field(page, '分数').locator('input')
   await score.fill('500')
   await score.blur()
-  await expect(card).toHaveCount(0)
-  await expect(page.getByText('生成解读')).toHaveCount(0)
-  await page.getByRole('button', { name: '生成推荐' }).click()
+  await expect(page.locator('.result-card')).toHaveAttribute('aria-busy', 'true')
+  await expect(card).toContainText('测试大学')
+  await expect(page.locator('.result-card')).toContainText('上次推荐')
+  for (const name of ['生成解读', '加入志愿表', '推荐依据', '分数变化模拟器']) {
+    await expect(page.getByRole('button', { name })).toBeDisabled()
+  }
+  release()
   await expect(page.locator('.result-card')).toContainText('181455 位')
   await page.getByRole('button', { name: '加入志愿表' }).click()
   await page.getByPlaceholder('输入新方案名称，保存时自动创建').fill('新方案')
   await page.getByRole('button', { name: '确认加入' }).click()
   await expect.poll(() => created).toMatchObject({ ...scope, score: 500, rankNo: 181455,
     firstItem: { schoolName: '测试大学', majorName: '计算机', majorGroup: '201', majorCode: '03', enrollType: '普通类' } })
+})
+
+test('智能推荐自动合并连续编辑，以考生选科筛选，失败时保留上次结果并可重试', async ({ page }) => {
+  const calls = []
+  await setup(page, {
+    '/user/profile': { ...scope, score: 600, subjectChoice: '物理+化学' },
+    '/recommend/recommendation': req => {
+      const body = req.postDataJSON()
+      calls.push(body)
+      if (body.enrollType === '失败') return { error: { json: { code: 1, message: '当前没有匹配项' } } }
+      const empty = { items: [], count: 0 }
+      return { candidate: { ...candidate, ...body }, layers: { chong: empty, wen: empty, bao: empty } }
+    }
+  })
+  await page.goto('/recommend')
+  const card = page.locator('.result-card')
+  await expect(card).toContainText('物理+化学')
+  await expect(field(page, '选科要求')).toHaveCount(0)
+  await select(page, field(page, '考生选科'), '地理')
+  await page.keyboard.press('Escape')
+  await expect(card).toContainText('物理+化学+地理')
+  expect(calls.at(-1)).not.toHaveProperty('subjectRequirement')
+  const type = field(page, '招生类型').locator('input')
+  await type.fill('失')
+  await type.fill('失败')
+  await expect(card).toContainText('当前没有匹配项')
+  await expect(card).toContainText('物理+化学+地理')
+  expect(calls.map(c => c.enrollType)).toEqual([undefined, undefined, '失败'])
+  await type.clear()
+  const only985 = page.locator('.pref-card .el-checkbox').filter({ hasText: '985' })
+  await only985.click()
+  await expect.poll(() => calls.at(-1).is985).toBe(1)
+  await expect(card).toContainText('推荐结果')
+  await only985.click()
+  await expect.poll(() => calls.at(-1).is985).toBeUndefined()
+})
+
+async function setupRankingCoverage(page, profile) {
+  const calls = []
+  const empty = { items: [], count: 0 }
+  const coverage = [{ ...scope, dataset: 'ranking' }]
+  for (const province of ['广东', '江苏', '上海']) {
+    coverage.push({ province, examYear: 2025, category: '体育类', dataset: 'plan' })
+    for (const category of province === '上海' ? ['综合'] : ['历史类', '物理类']) {
+      coverage.push({ province, examYear: 2025, category, dataset: 'ranking',
+        rankingMinScore: province === '江苏' && category === '物理类' ? 463 : 100 })
+    }
+  }
+  await setup(page, {
+    '/user/profile': profile,
+    '/data/coverage': coverage,
+    '/recommend/recommendation': req => {
+      const data = req.postDataJSON()
+      calls.push(data)
+      return { candidate: { ...candidate, ...data }, layers: { chong: empty, wen: empty, bao: empty } }
+    }
+  })
+  await page.goto('/recommend')
+  return calls
+}
+
+test('切年切省保留兼容的普通科类并清空旧位次，不自动选择排在首位的体育类', async ({ page }) => {
+  const calls = await setupRankingCoverage(page, { ...scope, score: 550, rankNo: 30000 })
+  const result = page.locator('.result-card')
+  await expect(result).toContainText('广东 2026 物理类')
+  await select(page, field(page, '参考年份'), '2025 年')
+  await expect(result).toContainText('广东 2025 物理类')
+  await expect(field(page, '位次').locator('input')).toHaveValue('')
+  await select(page, field(page, '考生省份'), '江苏')
+  await expect(result).toContainText('江苏 2025 物理类')
+  await select(page, field(page, '科类'), '历史类')
+  await expect(result).toContainText('江苏 2025 历史类')
+  await select(page, field(page, '考生省份'), '广东')
+  await expect(result).toContainText('广东 2025 历史类')
+  await select(page, field(page, '考生省份'), '上海')
+  await expect(result).toContainText('上海 2025 综合')
+  expect(calls.map(c => c.category)).toEqual(['物理类', '物理类', '物理类', '历史类', '历史类', '综合'])
+  expect(calls.slice(1).every(c => c.rank == null && c.score === 550)).toBe(true)
+})
+
+test('手选无一分一段表的体育类时暂停推荐，填写实际位次后可生成', async ({ page }) => {
+  const calls = await setupRankingCoverage(page, { ...scope, examYear: 2025, score: 550, rankNo: 30000 })
+  await expect(page.locator('.result-card')).toContainText('广东 2025 物理类')
+  await select(page, field(page, '科类'), '体育类')
+  await expect(field(page, '科类')).toContainText('体育类')
+  await expect(page.getByText(/暂无一分一段表.*实际位次/)).toBeVisible()
+  const generate = page.getByRole('button', { name: '生成推荐' })
+  await expect(generate).toBeDisabled()
+  expect(calls).toHaveLength(1)
+  const rank = field(page, '位次').locator('input')
+  await rank.fill('1234')
+  await rank.blur()
+  await generate.click()
+  await expect(page.locator('.result-card')).toContainText('1234 位')
+  expect(calls).toHaveLength(2)
+  expect(calls[1]).toMatchObject({ category: '体育类', rank: 1234 })
+})
+
+test('低于一分一段最低收录分数时不发推荐请求，达到下限即可生成', async ({ page }) => {
+  const calls = await setupRankingCoverage(page, { province: '江苏', examYear: 2025, category: '物理类', score: 450 })
+  await expect(page.getByText(/最低收录.*463.*实际位次/)).toBeVisible()
+  const generate = page.getByRole('button', { name: '生成推荐' })
+  await expect(generate).toBeDisabled()
+  expect(calls).toEqual([])
+  const score = field(page, '分数').locator('input')
+  await score.fill('463')
+  await score.blur()
+  await generate.click()
+  await expect(page.locator('.result-card')).toContainText('463 分')
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({ province: '江苏', category: '物理类', score: 463 })
 })
 
 test('推荐页快速切省时，迟到的科类响应不能覆盖新省份的科类和结果', async ({ page }) => {
@@ -190,21 +353,29 @@ test('空科类不保留旧表，恢复可用年份后自动查询', async ({ pa
 })
 
 for (const endpoint of ['score', 'major']) {
-  test(endpoint + ' 切换省份不会沿用无效科类', async ({ page }) => {
+  test(endpoint + ' 切换省份保留表格直到查询完成，不沿用无效科类', async ({ page }) => {
     const queries = []
+    let release
+    const pending = new Promise(resolve => { release = resolve })
     await setup(page, {
       ['/data/' + endpoint + '/filters']: (_, q) => ({ ...filters,
         categories: options(q.get('province') === '广东' ? '物理类' : '综合') }),
-      ['/data/' + endpoint + '/page']: (_, q) => {
+      ['/data/' + endpoint + '/page']: async (_, q) => {
         queries.push(Object.fromEntries(q))
-        return { records: [], total: 0 }
+        if (q.get('province') === '北京') await pending
+        return { records: [{ majorName: q.get('province') + '专业' }], total: 1 }
       }
     }, false)
     await page.goto('/' + endpoint + 's')
-    await expect.poll(() => queries.length).toBeGreaterThan(0)
+    const table = page.locator('.el-table__body-wrapper')
+    await expect(table).toContainText('广东专业')
     await select(page, field(page, '考生省份'), '北京')
     await expect.poll(() => queries.at(-1).province).toBe('北京')
     expect(queries.at(-1).category).not.toBe('物理类')
+    await expect(table).toContainText('广东专业')
+    release()
+    await expect(table).toContainText('北京专业')
+    await expect(table).not.toContainText('广东专业')
   })
 }
 

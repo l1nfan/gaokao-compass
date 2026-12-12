@@ -50,8 +50,7 @@ export function useScopedSearch(query, fetchFilters, fetchPage) {
 
   function onScopeChange() {
     filtersReady = false
-    records.value = []
-    total.value = 0
+    // 加载遮罩下保留原来的表格和分页高度，等新范围的数据返回后一起替换。
     return onSearch()
   }
 

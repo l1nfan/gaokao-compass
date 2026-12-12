@@ -81,6 +81,7 @@
                 title="提示：录取数据按考生省份区分，请先选择考生所在省份再查询。" />
       <el-tabs v-model="activeTab">
         <el-tab-pane label="院校专业组录取" name="group">
+          <p class="score-tip">组计划、投档和最终录取分别统计。零投档的组没有投档最低分。</p>
           <el-table :data="schoolScores" border stripe max-height="460" v-loading="scoreLoading">
             <el-table-column prop="examYear" label="年份" width="70" />
             <el-table-column label="批次" width="100">
@@ -95,14 +96,25 @@
             <el-table-column label="选科要求" min-width="150">
               <template #default="{ row }">{{ display(row.subjectRequirement, '暂无') }}</template>
             </el-table-column>
+            <el-table-column label="组计划" width="84">
+              <template #default="{ row }">{{ display(row.planCount) }}</template>
+            </el-table-column>
+            <el-table-column label="投档人数" width="90">
+              <template #default="{ row }">{{ display(row.filedCount) }}</template>
+            </el-table-column>
             <el-table-column label="录取人数" width="90">
               <template #default="{ row }">{{ display(row.enrollCount) }}</template>
             </el-table-column>
             <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ display(row.minScore) }}</template>
             </el-table-column>
-            <el-table-column label="最低位次" width="100">
-              <template #default="{ row }">{{ display(row.minRank) }}</template>
+            <el-table-column label="最低位次" width="150">
+              <template #default="{ row }">
+                <span v-if="row.minRank == null && row.estimatedRankRange" title="同分段推算，仅用于查询">
+                  {{ row.estimatedRankRange }}（推算）
+                </span>
+                <span v-else>{{ display(row.minRank) }}</span>
+              </template>
             </el-table-column>
             <el-table-column label="线差" width="70">
               <template #default="{ row }">{{ display(row.batchLineDiff) }}</template>
@@ -118,6 +130,7 @@
             <el-table-column label="专业名称" min-width="170">
               <template #default="{ row }">
                 <el-link type="primary" @click="goMajor(row)">{{ row.majorName }}</el-link>
+                <el-tag v-if="row.majorNote?.includes('专业投档口径')" size="small" type="warning">专业投档</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="专业组" width="90">
@@ -132,8 +145,13 @@
             <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ display(row.minScore) }}</template>
             </el-table-column>
-            <el-table-column label="最低位次" width="100">
-              <template #default="{ row }">{{ display(row.minRank) }}</template>
+            <el-table-column label="最低位次" width="150">
+              <template #default="{ row }">
+                <span v-if="row.minRank == null && row.estimatedRankRange" title="同分段推算，仅用于查询">
+                  {{ row.estimatedRankRange }}（推算）
+                </span>
+                <span v-else>{{ display(row.minRank) }}</span>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>
@@ -210,9 +228,12 @@ async function loadDetail() {
 
 async function loadScores() {
   const seq = ++scoreSeq
-  schoolScores.value = []
-  majorScores.value = []
-  if (!scoreQuery.province) return
+  if (!scoreQuery.province) {
+    schoolScores.value = []
+    majorScores.value = []
+    scoreLoading.value = false
+    return
+  }
   scoreLoading.value = true
   try {
     const params = {
@@ -227,6 +248,10 @@ async function loadScores() {
     if (seq !== scoreSeq) return
     schoolScores.value = groups || []
     majorScores.value = majors || []
+  } catch {
+    if (seq !== scoreSeq) return
+    schoolScores.value = []
+    majorScores.value = []
   } finally {
     if (seq === scoreSeq) scoreLoading.value = false
   }

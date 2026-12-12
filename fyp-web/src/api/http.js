@@ -48,6 +48,7 @@ http.interceptors.response.use(
     return body ? body.data : body
   },
   (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
     const msg = error.response?.data?.message || error.message || '网络异常'
     reportFailure(error.config, error.response?.status, msg)
     return Promise.reject(error)

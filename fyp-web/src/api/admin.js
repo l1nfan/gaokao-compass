@@ -36,6 +36,10 @@ export function getImportStatus() {
   return http.get('/data/admin/import/status')
 }
 
+export function getBatchCoverage(params) {
+  return http.get('/data/admin/import/coverage', { params })
+}
+
 export function refreshMajorStats() {
   return http.post('/data/admin/refresh-major-stats', null, { timeout: 120000 })
 }
@@ -46,4 +50,8 @@ export function getConfigs() {
 
 export function updateConfigs(items) {
   return http.put('/data/admin/configs', items)
+}
+
+export function runBacktest(params) {
+  return http.get('/recommend/evaluate/backtest', { params, timeout: 120000 })
 }

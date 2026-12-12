@@ -11,7 +11,7 @@
         <el-button type="primary" :loading="loading" @click="checkAll">检测全部服务</el-button>
       </el-space>
 
-      <el-table :data="results" style="margin-top: 16px" border>
+      <el-table :data="results" v-loading="loading" style="margin-top: 16px" border>
         <el-table-column prop="service" label="服务" width="200" />
         <el-table-column prop="status" label="状态" width="120">
           <template #default="{ row }">
@@ -40,15 +40,16 @@ const services = [
 
 async function checkAll() {
   loading.value = true
-  results.value = []
+  const checked = []
   for (const s of services) {
     try {
       const data = await http.get(s.url)
-      results.value.push({ service: s.name, ok: true, message: JSON.stringify(data) })
+      checked.push({ service: s.name, ok: true, message: JSON.stringify(data) })
     } catch (e) {
-      results.value.push({ service: s.name, ok: false, message: e.message })
+      checked.push({ service: s.name, ok: false, message: e.message })
     }
   }
+  results.value = checked
   loading.value = false
 }
 </script>

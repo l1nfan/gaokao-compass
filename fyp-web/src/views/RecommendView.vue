@@ -6,7 +6,7 @@
           <span>智能志愿推荐 <span class="sub">（模块8 · 结合考生档案与偏好，由概率内核生成冲稳保清单）</span></span>
           <div>
             <el-button v-if="auth.isLoggedIn" size="small" @click="refreshProfile">读取考生档案</el-button>
-            <el-button size="small" type="primary" :loading="generating" @click="generate">生成推荐</el-button>
+            <el-button size="small" type="primary" :loading="generating" :disabled="loadingScope || !!rankingHint" @click="generate()">生成推荐</el-button>
           </div>
         </div>
       </template>
@@ -70,13 +70,14 @@
         </el-form-item>
         <el-form-item label="分数">
           <el-input-number v-model="form.score" :min="0" :max="maxScoreFor(form.province)" :controls="false"
-                           style="width: 100px" @change="form.rank = null" />
+                           style="width: 100px" @update:model-value="form.rank = null" />
         </el-form-item>
         <el-form-item label="位次">
-          <el-input-number v-model="form.rank" :min="1" :controls="false" style="width: 110px" />
+          <el-input-number v-model="form.rank" :min="1" :controls="false" style="width: 110px"
+                           :placeholder="rankingHint ? '请填实际位次' : ''" />
         </el-form-item>
         <el-form-item label="考生选科">
-          <SubjectChoice v-model="form.subjectChoice" style="width:240px" />
+          <SubjectChoice v-model="form.subjectChoice" :category="form.category" style="width:240px" />
         </el-form-item>
         <el-form-item label="学费上限">
           <el-input-number v-model="form.maxTuition" :min="0" :max="1000000" :controls="false" :precision="0"
@@ -88,14 +89,14 @@
         <el-form-item label="专业倾向">
           <el-select v-model="form.majorKeyword" filterable clearable remote allow-create default-first-option
                      :remote-method="searchMajors" :loading="majorLoading"
-                     placeholder="选择或输入专业" style="width: 150px" @change="generate">
+                     placeholder="选择或输入专业" style="width: 150px">
             <el-option v-for="m in majorOptions" :key="m" :label="m" :value="m" />
           </el-select>
         </el-form-item>
         <el-form-item label="院校倾向">
           <el-select v-model="form.schoolKeyword" filterable clearable remote allow-create default-first-option
                      :remote-method="searchSchools" :loading="schoolLoading"
-                     placeholder="选择或输入院校" style="width: 150px" @change="generate">
+                     placeholder="选择或输入院校" style="width: 150px">
             <el-option v-for="s in schoolOptions" :key="s" :label="s" :value="s" />
           </el-select>
         </el-form-item>
@@ -105,21 +106,16 @@
           </el-select>
         </el-form-item>
         <el-form-item label="批次">
-          <el-select v-model="form.batch" clearable placeholder="不限" style="width: 130px" @change="generate">
+          <el-select v-model="form.batch" clearable placeholder="不限" style="width: 130px">
             <el-option v-for="b in batchOptions" :key="b" :label="b" :value="b" />
           </el-select>
         </el-form-item>
         <el-form-item label="招生类型">
           <el-input v-model.trim="form.enrollType" clearable placeholder="完整名称，如普通类" style="width: 158px" />
         </el-form-item>
-        <el-form-item label="选科要求">
-          <el-select v-model="form.subjectRequirement" clearable placeholder="不限" style="width: 210px" @change="generate">
-            <el-option v-for="s in subjectOptions" :key="s" :label="s" :value="s" />
-          </el-select>
-        </el-form-item>
         <el-form-item label="层次">
-          <el-checkbox v-model="only985" :true-value="1" :false-value="null">985</el-checkbox>
-          <el-checkbox v-model="only211" :true-value="1" :false-value="null">211</el-checkbox>
+          <el-checkbox v-model="only985">985</el-checkbox>
+          <el-checkbox v-model="only211">211</el-checkbox>
         </el-form-item>
         <el-form-item label="过滤">
           <el-checkbox v-model="form.excludeSpecial">排除中外合作/国际班</el-checkbox>
@@ -129,44 +125,39 @@
         </el-form-item>
       </el-form>
       <el-alert type="info" :closable="false" show-icon
-                title="考生选科用于核验报考条件。选科要求用于筛选专业。对资格不明、学费缺失或没有当年计划的志愿，请查阅招生章程。" />
-      <el-alert v-if="notes" type="warning" :closable="false" show-icon class="guest-tip" :title="notes" />
+                title="修改条件后自动更新推荐。系统按考生选科排除已知不符合要求的专业，资格待核验的项目请查阅招生章程。" />
       <el-alert v-if="unavailableYear" type="warning" :closable="false" show-icon class="guest-tip"
                 :title="`当前没有 ${form.examYear} 年数据，已保留考生年份和成绩。可手动选择参考年份，切换后会清空原位次。`" />
       <el-alert v-if="!auth.isLoggedIn" type="warning" :closable="false" show-icon class="guest-tip"
                 title="游客体验：填写分数/位次后可直接生成推荐；加入志愿表需要登录或注册。" />
     </el-card>
 
-    <el-card v-if="result" class="result-card" v-loading="generating">
+    <el-card v-if="result" class="result-card" :aria-busy="generating">
       <template #header>
         <div class="card-header">
           <span>
-            推荐结果 · 考生 {{ result.candidate.province }} {{ result.candidate.examYear }} {{ result.candidate.category }}
+            {{ stale ? '上次推荐' : '推荐结果' }} · 考生 {{ result.candidate.province }} {{ result.candidate.examYear }} {{ result.candidate.category }}
             {{ result.candidate.score ?? '—' }} 分 / {{ result.candidate.rank }} 位
           </span>
-          <span class="sub">候选池 {{ result.candidatePool }} 个院校专业，命中 {{ result.matchedCount }} 个</span>
+          <span v-if="stale" role="status" class="update-status">{{ updateStatus }}</span>
+          <span v-else class="sub">{{ result.referenceOnly ? '历史项目' : '当年计划' }} {{ result.candidatePool }} 项，符合筛选条件 {{ result.matchedCount }} 项</span>
+          <ScoreSimulator v-if="hasAssessments" :disabled="stale" :result="result" @apply="applySimulatedScore" />
         </div>
       </template>
       <el-alert v-if="result.referenceOnly" type="warning" show-icon :closable="false" class="history-note"
-                title="未找到当年招生计划。以下历史目标仅作参考，请核实当年招生资格、专业组与批次。" />
-      <el-alert v-else-if="result.planCoverage && result.planCoverage !== 'COMPLETE'" type="warning" show-icon
-                :closable="false" class="history-note" title="当年计划覆盖不完整或尚未核实，推荐仅包括已收录的招生计划。" />
-      <p class="result-meta">
-        {{ result.candidate.subjectChoice || '选科未填写' }} · 选科冲突已排除 {{ result.excludedBySubjects ?? 0 }} 项 ·
-        待评估 {{ result.pendingCount ?? 0 }} 项 · 模型 {{ result.modelVersion || '—' }} · 数据 {{ result.dataVersion || '—' }}
-      </p>
+                title="暂无当年招生计划。以下分档和概率仅模拟历史门槛，请另行核实当年招生资格、专业组与批次。" />
       <el-alert v-if="result.historyMappingNote" type="warning" show-icon :closable="false"
                 :title="result.historyMappingNote" class="history-note" />
       <el-alert v-if="preferencesText" type="success" show-icon :closable="false"
                 :title="preferencesText" class="history-note" />
-      <div v-if="aiEnabled" class="ai-explain-card">
+      <div v-if="aiEnabled && result.matchedCount !== 0" class="ai-explain-card">
         <div class="ai-explain-head">
           <div>
             <span class="ai-badge">✨ AI</span>
             <b>解读本次结果</b>
             <span class="sub">解读时会向 DeepSeek 发送成绩、偏好和推荐摘要</span>
           </div>
-          <el-button size="small" type="primary" plain :loading="aiExplaining" @click="explainResult">
+          <el-button size="small" type="primary" plain :disabled="stale" :loading="aiExplaining" @click="explainResult">
             {{ aiExplain ? '重新解读' : '生成解读' }}
           </el-button>
         </div>
@@ -190,7 +181,8 @@
           <div class="ai-disclaimer">{{ aiExplain.disclaimer }}</div>
         </div>
       </div>
-      <el-row :gutter="16">
+      <p v-if="result.matchedCount === 0">已收录的当年计划中没有符合条件的项目，可放宽筛选条件或查看下方历史记录。</p>
+      <el-row v-else :gutter="16">
         <el-col v-for="layer in layerCards" :key="layer.key" :xs="24" :sm="layer.key === 'pending' ? 24 : 8">
           <el-card class="layer-card" :class="'layer-' + layer.key">
             <template #header>
@@ -210,27 +202,53 @@
               <div class="rec-line">{{ item.majorName }} · {{ item.batch || '—' }} · {{ item.schoolProvince || '—' }}</div>
               <TargetNotes :item="item" />
               <div v-if="item.probabilityPercent != null" class="rec-line">
-                模型概率 <b class="rec-prob">{{ item.probabilityPercent }}%</b>
+                {{ item.referenceOnly ? '历史模拟概率' : '模型概率' }}
+                <b class="rec-prob">{{ bucketPercent(item.probabilityPercent, item.bucket, item.evidence) }}</b>
                 · 预测门槛 {{ item.predictedRank ?? '—' }} 位
                 · {{ item.baseYear || '—' }} 年 {{ item.baseMinScore ?? '—' }} 分 / {{ item.baseMinRank ?? '—' }} 位
               </div>
+              <div v-else-if="item.baseMinRank != null" class="rec-line">
+                最近记录 · {{ item.baseYear }} 年 {{ item.baseMinScore }} 分 / {{ item.baseMinRank }} 位
+              </div>
               <div class="rec-actions">
-                <el-button size="small" type="primary" plain :disabled="item.eligibility === 'MISMATCH'" @click="openAddDialog(item)">加入志愿表</el-button>
+                <el-button size="small" plain :disabled="stale" @click="evidence.open(item, result.candidate)">推荐依据</el-button>
+                <el-button size="small" type="primary" plain :disabled="stale || item.eligibility === 'MISMATCH'" @click="openAddDialog(item)">加入志愿表</el-button>
               </div>
             </div>
           </el-card>
         </el-col>
       </el-row>
+      <details v-if="result.historicalReferences?.items?.length" class="historical-references"
+               :open="result.matchedCount === 0">
+        <summary>历史参考 · {{ result.historicalReferences.matchedCount }} 项未匹配到当年计划</summary>
+        <p class="result-meta">
+          按专业最近一次录取最低位次与考生位次的差距，展示最接近的 {{ result.historicalReferences.count }} 项。
+          组号和选科要求均为历史记录，当年招生、学费和报考条件待核实。这些项目不参与分档。
+        </p>
+        <div v-for="(item, index) in result.historicalReferences.items" :key="index" class="reference-row">
+          <div>
+            <strong>{{ item.schoolName }} · {{ item.majorName }}</strong>
+            <div class="rec-line">
+              {{ item.examYear }} 年 · {{ item.category }} · {{ item.batch }}
+              <span v-if="item.majorGroup"> · 专业组 {{ item.majorGroup }}</span>
+              <span v-if="item.subjectRequirement"> · {{ item.subjectRequirement }}</span>
+              <span v-if="item.majorNote"> · {{ item.majorNote }}</span>
+            </div>
+          </div>
+          <span>最低 {{ item.minScore }} 分 / {{ item.minRank }} 位</span>
+        </div>
+      </details>
     </el-card>
     <el-card v-else class="empty-card" v-loading="generating">
       <el-alert v-if="generating" type="info" :closable="false" show-icon class="err-alert"
                 title="正在读取档案与筛选选项，并生成推荐结果，请稍候…" />
       <el-alert v-if="errorHint" type="error" :closable="false" show-icon :title="errorHint" class="err-alert" />
       <el-alert type="info" :closable="false" show-icon class="err-alert"
-                title="提示：不同省份高考科类不同（新高考：物理类/历史类；旧高考：理科/文科；综合改革：综合）。切换科类后，选科要求会自动重置。" />
-      <el-empty description="填写考生信息与偏好后，点击「生成推荐」" :image-size="80" />
+                title="切换省份、年份或科类后，请重新确认考生选科和位次。" />
+      <el-empty description="填写分数或位次后自动生成推荐" :image-size="80" />
     </el-card>
 
+    <RecommendationEvidence v-if="result && !stale" ref="evidence" />
     <el-dialog v-model="addDialogVisible" :close-on-click-modal="!adding" :close-on-press-escape="!adding" :show-close="!adding" title="加入志愿表" width="460px">
       <div class="add-summary">
         将 <b>{{ addItem?.schoolName }}</b> · {{ addItem?.majorName }} 加入方案：
@@ -261,9 +279,11 @@
 <script setup>
 import { provinces, useExamScope, defaultYear } from '../composables/useExamScope'
 import TargetNotes from '../components/TargetNotes.vue'
-import { planMatches, targetFields, recommendationContext } from '../utils/plan'
+import RecommendationEvidence from '../components/RecommendationEvidence.vue'
+import ScoreSimulator from '../components/ScoreSimulator.vue'
+import { planMatches, targetFields, recommendationContext, bucketPercent } from '../utils/plan'
 import SubjectChoice from '../components/SubjectChoice.vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { maxScoreFor } from '../utils/score'
 import { ElMessage } from 'element-plus'
 import { createPlan, addPlanItem, getRecommendations, listPlans, getAiStatus, parseAiIntent, explainRecommendation } from '../api/recommend'
@@ -276,7 +296,6 @@ const students = ref([])
 const profileYear = ref(null)
 const categoryOptions = ref(['物理类', '历史类', '理科', '文科', '综合'])
 const batchOptions = ref([])
-const subjectOptions = ref([])
 const majorOptions = ref([])
 const schoolOptions = ref([])
 const majorLoading = ref(false)
@@ -285,16 +304,21 @@ const schoolLoading = ref(false)
 const form = reactive({
   province: '广东', examYear: defaultYear, category: '物理类', score: null, rank: null,
   majorKeyword: '', schoolKeyword: '', schoolProvince: '', batch: '本科批',
-  subjectRequirement: '', excludeSpecial: true, limitPerLayer: null,
+  excludeSpecial: true, limitPerLayer: null,
   studentUserId: null, enrollType: '', subjectChoice: '', maxTuition: null, usePreferences: true
 })
-const { years, scopeCategories, planYear, notes, loadCoverage } = useExamScope(form, false)
+const { years, scopeCategories, preferredCategory, rankingHint, planYear, priorPlanYear, loadCoverage } =
+  useExamScope(form, false)
 const unavailableYear = computed(() => !years.value.includes(form.examYear))
 const selectableYears = computed(() => [...new Set([profileYear.value, ...years.value].filter(Boolean))])
-const only985 = ref(null)
-const only211 = ref(null)
+const only985 = ref(false)
+const only211 = ref(false)
 const generating = ref(false)
+const loadingScope = ref(true)
+const stale = ref(false)
 const result = ref(null)
+const evidence = ref(null)
+const hasAssessments = computed(() => ['chong', 'wen', 'bao'].some(key => result.value?.layers?.[key]?.items?.length))
 const errorHint = ref('')
 
 // AI 条件解析与结果解读（嵌入当前推荐页，不新增页面）
@@ -394,9 +418,11 @@ async function refreshProfile() {
 
 async function changeStudent() {
   ++scopeVersion
+  // 不跨考生展示上一人的成绩和推荐。
+  result.value = null
   profileYear.value = null
   Object.assign(form, { examYear: defaultYear, score: null, rank: null, subjectChoice: '', maxTuition: null, batch: '',
-    province: '', category: '', enrollType: '', majorKeyword: '', schoolKeyword: '', schoolProvince: '', subjectRequirement: '' })
+    province: '', category: '', enrollType: '', majorKeyword: '', schoolKeyword: '', schoolProvince: '' })
   aiText.value = ''
   aiParsed.value = null
   await refreshProfile()
@@ -406,69 +432,61 @@ function filterDataYear() {
   return planYear.value || form.examYear
 }
 
+async function planSuggestions(load) {
+  const requests = [load(filterDataYear())]
+  if (priorPlanYear.value) requests.push(load(priorPlanYear.value))
+  const results = await Promise.allSettled(requests)
+  return results.filter(r => r.status === 'fulfilled').map(r => r.value)
+}
+
 /** 按省份动态加载实际存在的科类（避免选到该省没有的科类）。 */
-async function loadCategoryOptions() {
+async function loadCategoryOptions(previous) {
   const version = scopeVersion
   if (unavailableYear.value) {
     categoryOptions.value = form.category ? [form.category] : []
     return
   }
-  try {
-    const data = await getScoreFilters({
-      province: form.province || undefined,
-      examYear: filterDataYear() || undefined
-    })
-    if (version !== scopeVersion) return
-    const list = (data.categories || []).map((o) => o.value)
-    categoryOptions.value = scopeCategories.value.length ? scopeCategories.value : list
-  } catch (e) {
-    // 请求失败时保留当前选项，不把用户已选科类清空
-    return
+  let options = scopeCategories.value
+  if (!options.length) {
+    try {
+      const data = await getScoreFilters({
+        province: form.province || undefined,
+        examYear: filterDataYear() || undefined
+      })
+      if (version !== scopeVersion) return
+      options = (data.categories || []).map(o => o.value)
+    } catch {
+      // 请求失败时保留当前选项，不把用户已选科类清空
+      return
+    }
   }
-  if (categoryOptions.value.length && !categoryOptions.value.includes(form.category)) {
-    form.category = categoryOptions.value[0]
-    form.rank = null
-  } else if (categoryOptions.value.length === 0) {
-    form.category = ''
+  categoryOptions.value = options
+  if (!options.includes(form.category)) {
+    form.category = preferredCategory(options, previous || form.category)
     form.rank = null
   }
 }
 
-/** 按科类过滤选科要求选项（物理类只看"首选物理…"，历史类只看"首选历史…"）。 */
-function filterSubjectOptions(list) {
-  const category = form.category || ''
-  if (category.includes('物理')) {
-    return list.filter((s) => s.startsWith('首选物理'))
-  }
-  if (category.includes('历史')) {
-    return list.filter((s) => s.startsWith('首选历史'))
-  }
-  return list.filter((s) => !s.startsWith('首选物理') && !s.startsWith('首选历史'))
-}
-
-/** 加载批次与选科要求下拉选项（随省份/年份/科类动态变化）。 */
+/** 加载当前范围的批次。 */
 async function loadFilterOptions() {
   const version = scopeVersion
   try {
-    const [scoreData, majorData] = await Promise.all([
+    const [scoreData, suggestions] = await Promise.all([
       getScoreFilters({ province: form.province || undefined, examYear: filterDataYear() || undefined }),
-      getMajorFilters({ province: form.province || undefined, examYear: filterDataYear() || undefined })
+      planSuggestions(examYear => getMajorFilters({ province: form.province || undefined, examYear }))
     ])
     if (version !== scopeVersion) return
-    batchOptions.value = [...new Set([...(majorData.batches || []), ...(scoreData.batches || [])].map(o => o.value))]
+    const batches = [...suggestions, scoreData].flatMap(row => row.batches || [])
+    batchOptions.value = [...new Set(batches.map(o => o.value))]
     if (batchOptions.value.length === 0) {
       // 未配置筛选器时保留常用批次可选
       batchOptions.value = ['本科批', '专科批']
     }
-    subjectOptions.value = filterSubjectOptions((majorData.subjectRequirements || []).map((o) => o.value))
   } catch (e) {
     return
   }
   if (form.batch && batchOptions.value.length && !batchOptions.value.includes(form.batch)) {
     form.batch = ''
-  }
-  if (form.subjectRequirement && subjectOptions.value.length && !subjectOptions.value.includes(form.subjectRequirement)) {
-    form.subjectRequirement = ''
   }
 }
 
@@ -478,17 +496,18 @@ async function searchMajors(keyword) {
   const scope = scopeVersion
   majorLoading.value = true
   try {
-    const data = await getMajorPage({
+    const suggestions = await planSuggestions(examYear => getMajorPage({
       keyword: keyword && keyword.trim() ? keyword.trim() : undefined,
       province: form.province || undefined,
-      examYear: filterDataYear() || undefined,
+      examYear,
       category: form.category || undefined,
       sortBy: 'schoolCount',
       page: 1,
       size: 50
-    })
+    }))
     if (scope === scopeVersion && version === majorVersion) {
-      majorOptions.value = (data.records || []).map((r) => r.majorName)
+      const records = suggestions.flatMap(page => page.records || [])
+      majorOptions.value = [...new Set(records.map(r => r.majorName))]
     }
   } finally {
     if (version === majorVersion) majorLoading.value = false
@@ -516,31 +535,31 @@ async function onCategoryChange() {
   // 位次与科类强相关，切换科类后清空位次（后端会用分数重新换算）
   form.rank = null
   form.subjectChoice = ''
-  form.subjectRequirement = ''
   await reloadScope(false)
 }
 
 async function onProvinceChange() {
-  // 省份/年份变化时先清空旧科类与位次，避免沿用上一个省份的科类（如艺术类）
+  // 仅将原科类作为新范围的选择偏好，位次和选科不能跨省或跨年沿用。
+  const previous = form.category
   form.rank = null
   form.subjectChoice = ''
   form.category = ''
-  form.subjectRequirement = ''
   categoryOptions.value = []
-  await reloadScope(true)
+  await reloadScope(true, previous)
 }
 
-async function reloadScope(refreshCategories) {
+async function reloadScope(refreshCategories, previous) {
   const version = ++scopeVersion
+  loadingScope.value = true
+  clearTimeout(autoTimer)
   batchOptions.value = []
-  subjectOptions.value = []
   majorOptions.value = []
-  if (refreshCategories) await loadCategoryOptions()
+  if (refreshCategories) await loadCategoryOptions(previous)
   if (version !== scopeVersion) return
   await Promise.allSettled([loadFilterOptions(), searchMajors()])
-  if (version === scopeVersion && !unavailableYear.value && form.province && form.category && (form.score != null || form.rank != null)) {
-    await generate()
-  }
+  if (version !== scopeVersion) return
+  loadingScope.value = false
+  if (!validationHint.value) await generate()
 }
 
 function buildRecommendRequest() {
@@ -552,31 +571,59 @@ function buildRecommendRequest() {
     rank: form.rank ?? undefined,
     enrollType: form.enrollType || undefined,
     studentUserId: form.studentUserId ?? undefined,
-    subjectChoice: form.subjectChoice || undefined,
+    subjectChoice: form.subjectChoice,
     usePreferences: form.usePreferences,
     maxTuition: form.maxTuition ?? undefined,
     majorKeyword: form.majorKeyword || undefined,
     schoolKeyword: form.schoolKeyword || undefined,
     schoolProvince: form.schoolProvince || undefined,
     batch: form.batch || undefined,
-    subjectRequirement: form.subjectRequirement || undefined,
-    is985: only985.value ?? undefined,
-    is211: only211.value ?? undefined,
+    is985: only985.value ? 1 : undefined,
+    is211: only211.value ? 1 : undefined,
     excludeSpecial: form.excludeSpecial,
     limitPerLayer: form.limitPerLayer
   }
 }
 
-// 表单一旦改变，旧推荐和进行中的请求都不能再用于新方案或 AI 解读。
+const validationHint = computed(() => {
+  if (unavailableYear.value) return '该年份没有数据，请先手动选择参考年份'
+  if (auth.role === 'PARENT' && !form.studentUserId) return '请选择已绑定的考生'
+  if (!form.province || !form.category || (form.score == null && form.rank == null)) {
+    return '请至少填写省份、科类与分数/位次'
+  }
+  if (categoryOptions.value.length && !categoryOptions.value.includes(form.category)) {
+    return '请重新选择当前省份和年份的科类'
+  }
+  if ([form.score, form.rank, form.limitPerLayer].some(n => n != null && !Number.isInteger(n))) {
+    return '分数、位次和每档数量须为整数'
+  }
+  return rankingHint.value
+})
+const updateStatus = computed(() => errorHint.value ||
+  (rankingHint.value ? '补充位次后自动更新' : validationHint.value) || '正在按新条件更新推荐…')
+
+// 表单变化立即锁定旧结果。连续编辑只提交最后一组条件，手动生成可跳过等待。
 let generation = 0
-watch([form, only985, only211], () => {
+let autoTimer
+let pending
+function cancelGeneration() {
+  clearTimeout(autoTimer)
+  pending?.abort()
   generation++
-  result.value = null
   generating.value = false
+}
+onBeforeUnmount(() => {
+  scopeVersion++
+  cancelGeneration()
+})
+watch([form, only985, only211], () => {
+  cancelGeneration()
+  stale.value = true
   aiExplaining.value = false
   aiParsed.value = null
   errorHint.value = ''
   addDialogVisible.value = false
+  if (!loadingScope.value && !validationHint.value) autoTimer = setTimeout(generate, 400)
 }, { flush: 'sync' })
 
 async function loadAiStatus() {
@@ -618,13 +665,13 @@ async function applyAiIntent() {
     form.subjectChoice = ''
   }
   for (const key of ['province', 'category', 'examYear', 'score', 'rank', 'majorKeyword',
-    'schoolKeyword', 'schoolProvince', 'batch', 'subjectRequirement', 'excludeSpecial', 'limitPerLayer']) {
+    'schoolKeyword', 'schoolProvince', 'batch', 'subjectChoice', 'excludeSpecial', 'limitPerLayer']) {
     if (Object.prototype.hasOwnProperty.call(c, key)) {
       form[key] = c[key]
     }
   }
-  only985.value = c.is985 ?? null
-  only211.value = c.is211 ?? null
+  only985.value = c.is985 === 1
+  only211.value = c.is211 === 1
   aiOpen.value = false
   aiParsed.value = null
   aiText.value = ''
@@ -633,51 +680,54 @@ async function applyAiIntent() {
 
 async function explainResult() {
   const current = result.value
-  if (!current || aiExplaining.value) return
+  if (!current || stale.value || aiExplaining.value) return
   aiExplaining.value = true
   aiExplainError.value = ''
   try {
     const explanation = await explainRecommendation(current.request)
-    if (current === result.value) aiExplain.value = explanation
+    if (current === result.value && !stale.value) aiExplain.value = explanation
   } catch (e) {
-    if (current === result.value) aiExplainError.value = e?.message || 'AI 解读失败，请稍后重试'
+    if (current === result.value && !stale.value) aiExplainError.value = e?.message || 'AI 解读失败，请稍后重试'
   } finally {
     if (current === result.value) aiExplaining.value = false
   }
 }
 
+function applySimulatedScore(score) {
+  // 仅更新本页条件。重新换算新位次，不沿用同分段内的原始精确位次。
+  form.rank = null
+  form.score = score
+  return generate()
+}
+
 async function generate() {
-  if (unavailableYear.value) {
-    ElMessage.warning('该年份没有数据，请先手动选择参考年份')
-    return
-  }
-  if (auth.role === 'PARENT' && !form.studentUserId) {
-    ElMessage.warning('请选择已绑定的考生')
-    return
-  }
-  if (!form.province || !form.category || (form.score == null && form.rank == null)) {
-    ElMessage.warning('请至少填写省份、科类与分数/位次')
-    return
-  }
-  if (categoryOptions.value.length && !categoryOptions.value.includes(form.category)) {
-    ElMessage.warning(`当前可选科类为：${categoryOptions.value.join('、')}，请重新选择科类`)
+  clearTimeout(autoTimer)
+  if (loadingScope.value || generating.value) return
+  if (validationHint.value) {
+    ElMessage.warning(validationHint.value)
     return
   }
   const seq = ++generation
   const request = buildRecommendRequest()
-  result.value = null
+  pending = new AbortController()
+  stale.value = true
   generating.value = true
   aiExplaining.value = false
   errorHint.value = ''
-  aiExplain.value = null
-  aiExplainError.value = ''
   try {
-    const data = await getRecommendations(request)
-    if (seq === generation) result.value = { ...data, request }
+    const data = await getRecommendations(request, pending.signal)
+    if (seq !== generation) return
+    result.value = { ...data, request }
+    stale.value = false
+    aiExplain.value = null
+    aiExplainError.value = ''
   } catch (e) {
     if (seq === generation) errorHint.value = e?.message || '推荐生成失败，请稍后重试'
   } finally {
-    if (seq === generation) generating.value = false
+    if (seq === generation) {
+      generating.value = false
+      pending = null
+    }
   }
 }
 
@@ -701,7 +751,7 @@ async function openAddDialog(item) {
   addItem.value = item
   newPlanName.value = ''
   await loadPlans()
-  if (!current || current !== result.value) return
+  if (!current || stale.value || current !== result.value) return
   targetPlanId.value = null
   addDialogVisible.value = true
 }
@@ -713,7 +763,7 @@ function planLabel(plan) {
 
 async function confirmAdd() {
   const candidate = result.value?.candidate
-  if (!candidate) return
+  if (!candidate || stale.value) return
   if (!auth.isLoggedIn) {
     await ensureLogin('登录后才能把推荐志愿加入方案')
     return
@@ -754,6 +804,13 @@ onMounted(async () => {
 .pref-card {
   margin-bottom: 16px;
 }
+.pref-card .card-header .el-button--primary {
+  min-width: 100px;
+}
+.update-status {
+  color: var(--el-color-warning-dark-2);
+  font-size: 13px;
+}
 .guest-tip {
   margin-top: 8px;
 }
@@ -780,6 +837,28 @@ onMounted(async () => {
 }
 .history-note {
   margin-bottom: 12px;
+}
+.historical-references {
+  margin-top: 16px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 14px;
+}
+.historical-references summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+}
+.reference-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+  overflow-wrap: anywhere;
 }
 .layer-card {
   min-height: 420px;

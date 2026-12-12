@@ -32,6 +32,14 @@ export function duplicatePlan(id) {
   return http.post(`/recommend/plan/${id}/duplicate`)
 }
 
+export function previewPlanOptimization(id, refresh = false) {
+  return http.get(`/recommend/plan/${id}/optimization`, { params: refresh ? { refresh } : {}, timeout: 60000 })
+}
+
+export function applyPlanOptimization(id, fingerprint) {
+  return http.post(`/recommend/plan/${id}/optimization`, { fingerprint }, { timeout: 60000 })
+}
+
 /** 方案只读分享信息 */
 export function getPlanShare(id) {
   return http.get(`/recommend/plan/${id}/share`)
@@ -85,8 +93,12 @@ export function recomputePlan(id) {
 /* ===================== 志愿推荐（模块8） ===================== */
 
 /** 生成冲稳保分层推荐清单 */
-export function getRecommendations(data) {
-  return http.post('/recommend/recommendation', data)
+export function getRecommendations(data, signal) {
+  return http.post('/recommend/recommendation', data, { signal })
+}
+
+export function simulateScores(data, step) {
+  return http.post('/recommend/simulation', data, { params: { step }, timeout: 30000 })
 }
 
 /* ===================== AI 志愿助手（DeepSeek，嵌入推荐页/方案评估页） ===================== */
