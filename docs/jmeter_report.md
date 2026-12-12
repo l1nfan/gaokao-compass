@@ -44,10 +44,10 @@
 - 200 并发、6000 次请求下 **错误率 0.00%**，系统运行稳定，未出现超时或连接池耗尽；
 - 全链路 P95 响应时间 998 ms，满足任务书对高并发查询的可用性要求；
 - 登录接口包含 BCrypt 校验，是主要耗时点；纯查询接口（院校/专业/录取/一分一段）平均耗时为毫秒级；
-- 原始结果：`.workbuddy/tmp/jmeter/result.jtl`；JMeter HTML 报告：`.workbuddy/tmp/jmeter/report/index.html`。
+- 原始结果：`.work/tmp/jmeter/result.jtl`；JMeter HTML 报告：`.work/tmp/jmeter/report/index.html`。
 
 ## 复现命令
 
 ```powershell
-& 'D:\Dev\ServerAndEnv\apache-jmeter-5.6.3\bin\jmeter.bat' -n -t scripts/jmeter/fyp_200_concurrency.jmx -l .workbuddy/tmp/jmeter/result.jtl -e -o .workbuddy/tmp/jmeter/report
+& 'D:\Dev\ServerAndEnv\apache-jmeter-5.6.3\bin\jmeter.bat' -n -t scripts/jmeter/fyp_200_concurrency.jmx -l .work/tmp/jmeter/result.jtl -e -o .work/tmp/jmeter/report
 ```
