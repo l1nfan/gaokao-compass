@@ -12,6 +12,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import java.time.LocalDateTime;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,7 +34,10 @@ public class AdminUserService {
     private final SysUserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
 
-    public AdminUserService(SysUserMapper userMapper, PasswordEncoder passwordEncoder) {
+    private final StringRedisTemplate redis;
+
+    public AdminUserService(SysUserMapper userMapper, PasswordEncoder passwordEncoder, StringRedisTemplate redis) {
+        this.redis = redis;
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
     }
@@ -58,7 +64,6 @@ public class AdminUserService {
         if (StringUtils.hasText(keyword)) {
             final String kw = keyword.trim();
             wrapper.and(w -> w.like(SysUser::getUsername, kw)
-                    .or().like(SysUser::getPhone, kw)
                     .or().like(SysUser::getEmail, kw));
         }
         if (StringUtils.hasText(role)) {
@@ -76,6 +81,7 @@ public class AdminUserService {
     /**
      * 启用/禁用用户（不允许禁用当前登录的管理员账号）。
      */
+    @Transactional
     public Map<String, Object> updateStatus(Long userId, Integer status) {
         if (status == null || (status != 0 && status != 1)) {
             throw new BizException("状态参数不合法：0=禁用，1=启用");
@@ -84,8 +90,12 @@ public class AdminUserService {
         if (status == 0 && userId.equals(UserContext.getUserId())) {
             throw new BizException("不能禁用当前登录的管理员账号");
         }
+        SysUser changes = new SysUser();
+        changes.setId(userId);
+        changes.setStatus(status);
+        userMapper.updateById(changes);
+        if (status == 0) redis.delete(Constants.SESSION_GROUP + userId);
         user.setStatus(status);
-        userMapper.updateById(user);
         return toVO(user);
     }
 
@@ -93,15 +103,21 @@ public class AdminUserService {
      * 管理员重置用户密码：生成一次性随机临时密码，返回给管理员告知用户。
      * 不再使用固定的 123456，避免重置后所有账号密码相同。
      */
+    @Transactional
     public Map<String, Object> resetPassword(Long userId) {
         SysUser user = requireUser(userId);
         String temporaryPassword = generateTemporaryPassword();
-        user.setPasswordHash(passwordEncoder.encode(temporaryPassword));
-        userMapper.updateById(user);
+        SysUser changes = new SysUser();
+        changes.setId(userId);
+        changes.setPasswordHash(passwordEncoder.encode(temporaryPassword));
+        changes.setTemporaryPasswordExpiresAt(LocalDateTime.now().plusMinutes(30));
+        userMapper.updateById(changes);
+        redis.delete(Constants.SESSION_GROUP + userId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("username", user.getUsername());
         result.put("temporaryPassword", temporaryPassword);
-        result.put("message", "密码已重置为临时密码：" + temporaryPassword + "（请登录后尽快修改）");
+        result.put("expiresAt", changes.getTemporaryPasswordExpiresAt());
+        result.put("message", "临时密码 30 分钟内有效，登录后仅能修改密码");
         return result;
     }
 
@@ -130,7 +146,6 @@ public class AdminUserService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", user.getId());
         map.put("username", user.getUsername());
-        map.put("phone", user.getPhone());
         map.put("email", user.getEmail());
         map.put("role", user.getRole());
         map.put("status", user.getStatus());

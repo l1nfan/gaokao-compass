@@ -6,9 +6,12 @@ package com.linfan.gaokao.user.dto;
 public class UserVO {
 
     private Long id;
+    private boolean mustChangePassword;
+    public boolean isMustChangePassword() { return mustChangePassword; }
+    public void setMustChangePassword(boolean required) { this.mustChangePassword = required; }
+
     private String username;
     private String role;
-    private String phone;
     private String email;
     /** 考生档案（仅考生角色有值） */
     private StudentProfileVO profile;
@@ -35,14 +38,6 @@ public class UserVO {
 
     public void setRole(String role) {
         this.role = role;
-    }
-
-    public String getPhone() {
-        return phone;
-    }
-
-    public void setPhone(String phone) {
-        this.phone = phone;
     }
 
     public String getEmail() {

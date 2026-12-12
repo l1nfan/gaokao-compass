@@ -1,15 +1,12 @@
 server:
-  address: 127.0.0.1
+  address: ${SERVICE_BIND_IP:127.0.0.1}
   port: 8081
 
 spring:
+  config:
+    import: classpath:fyp-cloud.yml
   application:
     name: user-service
-  cloud:
-    nacos:
-      discovery:
-        enabled: false
-        server-addr: 127.0.0.1:8848
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:gaokao}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
@@ -45,12 +42,12 @@ mybatis-plus:
 
 gaokao:
   security:
-    # Demo mode: return the password-reset captcha directly. Set to false after wiring SMS/email gateway.
-    captcha-mock: true
-    # true 时通过 QQ SMTP 真实发送邮箱验证码；false 时返回 mock 验证码（便于本地开发）
+    # 只有独立 local 环境且关闭真实发信时才允许模拟验证码。
+    captcha-mock: ${CAPTCHA_MOCK:false}
     mail-enabled: ${MAIL_ENABLED:false}
     mail-from: ${MAIL_FROM:}
   admin:
+    init-email: ${ADMIN_INIT_EMAIL:admin@example.com}
     # Initial admin password; override with ADMIN_INIT_PASSWORD in production.
     init-password: ${ADMIN_INIT_PASSWORD:admin123}
 

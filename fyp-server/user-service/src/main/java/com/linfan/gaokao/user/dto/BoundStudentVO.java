@@ -8,7 +8,7 @@ public class BoundStudentVO {
     private Long studentUserId;
     private String username;
     private String relation;
-    private StudentProfileVO profile;
+    private ParentProfileVO profile;
 
     public Long getStudentUserId() {
         return studentUserId;
@@ -34,11 +34,11 @@ public class BoundStudentVO {
         this.relation = relation;
     }
 
-    public StudentProfileVO getProfile() {
+    public ParentProfileVO getProfile() {
         return profile;
     }
 
-    public void setProfile(StudentProfileVO profile) {
+    public void setProfile(ParentProfileVO profile) {
         this.profile = profile;
     }
 }

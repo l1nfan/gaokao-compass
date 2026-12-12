@@ -30,6 +30,7 @@ public class UserContextFilter extends OncePerRequestFilter {
     private static final List<String> OPEN_PATHS = List.of(
             "/api/user/ping",
             "/api/data/ping",
+            "/api/analysis/ping",
             "/api/recommend/ping",
             "/error"
     );

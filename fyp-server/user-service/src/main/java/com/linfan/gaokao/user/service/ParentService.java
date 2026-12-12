@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.linfan.gaokao.common.BizException;
 import com.linfan.gaokao.common.Constants;
 import com.linfan.gaokao.user.dto.BoundStudentVO;
-import com.linfan.gaokao.user.dto.StudentProfileVO;
+import com.linfan.gaokao.user.dto.ParentProfileVO;
 import com.linfan.gaokao.user.entity.ParentBinding;
 import com.linfan.gaokao.user.entity.StudentProfile;
 import com.linfan.gaokao.user.entity.SysUser;
@@ -45,7 +45,7 @@ public class ParentService {
     public String getMyInviteCode(Long studentUserId) {
         requireRole(studentUserId, Constants.ROLE_STUDENT);
         StudentProfile profile = profileMapper.selectOne(
-                new LambdaQueryWrapper<StudentProfile>().eq(StudentProfile::getUserId, studentUserId));
+                new LambdaQueryWrapper<StudentProfile>().eq(StudentProfile::getUserId, studentUserId).last("FOR UPDATE"));
         if (profile == null) {
             throw new BizException("考生档案不存在");
         }
@@ -63,13 +63,28 @@ public class ParentService {
     public String regenerateInviteCode(Long studentUserId) {
         requireRole(studentUserId, Constants.ROLE_STUDENT);
         StudentProfile profile = profileMapper.selectOne(
-                new LambdaQueryWrapper<StudentProfile>().eq(StudentProfile::getUserId, studentUserId));
+                new LambdaQueryWrapper<StudentProfile>().eq(StudentProfile::getUserId, studentUserId).last("FOR UPDATE"));
         if (profile == null) {
             throw new BizException("考生档案不存在");
         }
         profile.setInviteCode(authService.generateInviteCode());
         profileMapper.updateById(profile);
         return profile.getInviteCode();
+    }
+
+    public record BoundParent(Long parentUserId, String username, String relation) {}
+
+    public List<BoundParent> listParents(Long studentId) {
+        requireRole(studentId, Constants.ROLE_STUDENT);
+        return bindingMapper.parentsOf(studentId);
+    }
+
+    @Transactional
+    public String revokeParent(Long studentId, Long parentId) {
+        // 与绑定接口以相同顺序锁定档案和绑定，防止旧码在撤销时重新生效。
+        String code = regenerateInviteCode(studentId);
+        unbind(parentId, studentId);
+        return code;
     }
 
     /**
@@ -80,7 +95,7 @@ public class ParentService {
         requireRole(parentUserId, Constants.ROLE_PARENT);
 
         StudentProfile profile = profileMapper.selectOne(new LambdaQueryWrapper<StudentProfile>()
-                .eq(StudentProfile::getInviteCode, inviteCode.trim()));
+                .eq(StudentProfile::getInviteCode, inviteCode.trim()).last("FOR UPDATE"));
         if (profile == null) {
             throw new BizException("邀请码无效");
         }
@@ -129,7 +144,7 @@ public class ParentService {
             vo.setStudentUserId(student.getId());
             vo.setUsername(student.getUsername());
             vo.setRelation(b.getRelation());
-            vo.setProfile(StudentProfileVO.from(profile));
+            vo.setProfile(ParentProfileVO.from(profile));
             result.add(vo);
         }
         return result;

@@ -1,10 +1,13 @@
 package com.linfan.gaokao.user.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.linfan.gaokao.common.BizException;
 import com.linfan.gaokao.common.Constants;
+import com.linfan.gaokao.common.ScoreLimits;
 import com.linfan.gaokao.user.dto.ProfileUpdateRequest;
 import com.linfan.gaokao.user.dto.StudentProfileVO;
+import com.linfan.gaokao.user.dto.ParentProfileVO;
 import com.linfan.gaokao.user.entity.StudentProfile;
 import com.linfan.gaokao.user.entity.SysUser;
 import com.linfan.gaokao.user.mapper.StudentProfileMapper;
@@ -57,11 +60,11 @@ public class ProfileService {
             throw new BizException(403, "仅考生可修改本人档案");
         }
 
-        StudentProfile profile = findProfile(userId);
-        if (profile == null) {
-            profile = new StudentProfile();
-            profile.setUserId(userId);
-        }
+        StudentProfile saved = findProfile(userId);
+        ScoreLimits.validate(saved == null || req.getProvince() != null ? req.getProvince() : saved.getProvince(),
+                saved == null || req.hasScore() ? req.getScore() : saved.getScore());
+        StudentProfile profile = new StudentProfile();
+        profile.setUserId(userId);
         profile.setRealName(req.getRealName());
         profile.setProvince(req.getProvince());
         profile.setExamYear(req.getExamYear());
@@ -76,22 +79,28 @@ public class ProfileService {
         profile.setMaxTuition(req.getMaxTuition());
         profile.setPreferenceNote(req.getPreferenceNote());
 
-        if (profile.getId() == null) {
+        if (saved == null) {
             profileMapper.insert(profile);
         } else {
-            profileMapper.updateById(profile);
+            // 实体更新默认忽略 null，仅将请求中主动清空的数字字段写为 SQL NULL。
+            profileMapper.update(profile, new LambdaUpdateWrapper<StudentProfile>()
+                    .eq(StudentProfile::getId, saved.getId())
+                    .set(req.hasExamYear() && req.getExamYear() == null, StudentProfile::getExamYear, null)
+                    .set(req.hasScore() && req.getScore() == null, StudentProfile::getScore, null)
+                    .set(req.hasRankNo() && req.getRankNo() == null, StudentProfile::getRankNo, null)
+                    .set(req.hasMaxTuition() && req.getMaxTuition() == null, StudentProfile::getMaxTuition, null));
         }
-        return StudentProfileVO.from(profile);
+        return StudentProfileVO.from(findProfile(userId));
     }
 
     /**
      * 家长查看已绑定考生的档案（只读）。
      */
-    public StudentProfileVO getStudentProfileForParent(Long parentUserId, Long studentUserId) {
+    public ParentProfileVO getStudentProfileForParent(Long parentUserId, Long studentUserId) {
         if (!parentService.isBound(parentUserId, studentUserId)) {
             throw new BizException(403, "未绑定该考生，无权查看");
         }
-        return StudentProfileVO.from(findProfile(studentUserId));
+        return ParentProfileVO.from(findProfile(studentUserId));
     }
 
     private StudentProfile findProfile(Long userId) {

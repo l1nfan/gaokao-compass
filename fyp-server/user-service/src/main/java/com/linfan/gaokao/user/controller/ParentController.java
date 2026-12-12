@@ -4,7 +4,7 @@ import com.linfan.gaokao.common.Result;
 import com.linfan.gaokao.common.UserContext;
 import com.linfan.gaokao.user.dto.BindRequest;
 import com.linfan.gaokao.user.dto.BoundStudentVO;
-import com.linfan.gaokao.user.dto.StudentProfileVO;
+import com.linfan.gaokao.user.dto.ParentProfileVO;
 import com.linfan.gaokao.user.service.ParentService;
 import com.linfan.gaokao.user.service.ProfileService;
 import jakarta.validation.Valid;
@@ -46,6 +46,16 @@ public class ParentController {
         return Result.ok(parentService.regenerateInviteCode(UserContext.getUserId()));
     }
 
+    @GetMapping("/parents")
+    public Result<List<ParentService.BoundParent>> parents() {
+        return Result.ok(parentService.listParents(UserContext.getUserId()));
+    }
+
+    @DeleteMapping("/parents/{parentUserId}")
+    public Result<String> revoke(@PathVariable Long parentUserId) {
+        return Result.ok(parentService.revokeParent(UserContext.getUserId(), parentUserId));
+    }
+
     /** 家长凭邀请码绑定考生 */
     @PostMapping("/bind")
     public Result<Void> bind(@Valid @RequestBody BindRequest req) {
@@ -61,7 +71,7 @@ public class ParentController {
 
     /** 家长查看已绑定考生的档案（只读） */
     @GetMapping("/students/{studentUserId}/profile")
-    public Result<StudentProfileVO> studentProfile(@PathVariable("studentUserId") Long studentUserId) {
+    public Result<ParentProfileVO> studentProfile(@PathVariable("studentUserId") Long studentUserId) {
         return Result.ok(profileService.getStudentProfileForParent(UserContext.getUserId(), studentUserId));
     }
 

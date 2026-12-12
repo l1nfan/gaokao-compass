@@ -3,6 +3,7 @@ package com.linfan.gaokao.user.controller;
 import com.linfan.gaokao.common.Result;
 import com.linfan.gaokao.common.UserContext;
 import com.linfan.gaokao.user.dto.ChangePasswordRequest;
+import com.linfan.gaokao.user.dto.ChangeUsernameRequest;
 import com.linfan.gaokao.user.dto.EmailCodeRequest;
 import com.linfan.gaokao.user.dto.LoginRequest;
 import com.linfan.gaokao.user.dto.LoginResponse;
@@ -15,7 +16,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -56,16 +56,15 @@ public class AuthController {
         return Result.ok(authService.currentUser(UserContext.getUserId()));
     }
 
+    @PostMapping("/change-username")
+    public Result<UserVO> changeUsername(@Valid @RequestBody ChangeUsernameRequest req) {
+        return Result.ok(authService.changeUsername(UserContext.getUserId(), req.username()));
+    }
+
     /** 发送邮箱验证码（注册 REGISTER / 找回密码 RESET），QQ 邮箱 SMTP 发送 */
     @PostMapping("/email-code")
     public Result<Map<String, Object>> emailCode(@Valid @RequestBody EmailCodeRequest req) {
         return Result.ok(authService.sendEmailCode(req));
-    }
-
-    /** 发送找回密码验证码（按手机号或邮箱） */
-    @PostMapping("/captcha")
-    public Result<Map<String, Object>> captcha(@RequestParam("account") String account) {
-        return Result.ok(authService.sendCaptcha(account));
     }
 
     @PostMapping("/reset-password")

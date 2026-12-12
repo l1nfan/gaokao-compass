@@ -1,0 +1,25 @@
+# 本地默认静态路由。nacos 环境下所有模块同时启用服务发现。
+spring:
+  cloud:
+    nacos:
+      discovery:
+        enabled: false
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:}
+        group: ${NACOS_GROUP:FYP}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${NACOS_IP:127.0.0.1}
+---
+spring:
+  config:
+    activate:
+      on-profile: nacos
+  cloud:
+    nacos:
+      discovery:
+        enabled: true
+    loadbalancer:
+      # Nacos 已缓存订阅列表，避免二级缓存延迟摘除实例。
+      cache:
+        enabled: false

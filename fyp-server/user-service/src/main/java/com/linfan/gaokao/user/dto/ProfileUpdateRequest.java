@@ -21,7 +21,7 @@ public class ProfileUpdateRequest {
     @Size(max = 64, message = "选考科目长度不能超过 64 个字符")
     private String subjectChoice;
     @Min(value = 0, message = "分数不能小于 0")
-    @Max(value = 750, message = "分数不能超过 750")
+    @Max(value = 900, message = "分数不能超过 900")
     private Integer score;
     @Min(value = 1, message = "位次应大于等于 1")
     @Max(value = 99999999, message = "位次超出范围")
@@ -41,6 +41,17 @@ public class ProfileUpdateRequest {
     private Integer maxTuition;
     @Size(max = 255, message = "偏好备注不能超过 255 个字符")
     private String preferenceNote;
+
+    // Jackson 仅在 JSON 包含该字段时调用 setter，显式传 null 表示清空。
+    private boolean examYearProvided;
+    private boolean scoreProvided;
+    private boolean rankNoProvided;
+    private boolean maxTuitionProvided;
+
+    public boolean hasExamYear() { return examYearProvided; }
+    public boolean hasScore() { return scoreProvided; }
+    public boolean hasRankNo() { return rankNoProvided; }
+    public boolean hasMaxTuition() { return maxTuitionProvided; }
 
     public String getRealName() {
         return realName;
@@ -63,6 +74,7 @@ public class ProfileUpdateRequest {
     }
 
     public void setExamYear(Integer examYear) {
+        examYearProvided = true;
         this.examYear = examYear;
     }
 
@@ -87,6 +99,7 @@ public class ProfileUpdateRequest {
     }
 
     public void setScore(Integer score) {
+        scoreProvided = true;
         this.score = score;
     }
 
@@ -95,6 +108,7 @@ public class ProfileUpdateRequest {
     }
 
     public void setRankNo(Integer rankNo) {
+        rankNoProvided = true;
         this.rankNo = rankNo;
     }
 
@@ -135,6 +149,7 @@ public class ProfileUpdateRequest {
     }
 
     public void setMaxTuition(Integer maxTuition) {
+        maxTuitionProvided = true;
         this.maxTuition = maxTuition;
     }
 

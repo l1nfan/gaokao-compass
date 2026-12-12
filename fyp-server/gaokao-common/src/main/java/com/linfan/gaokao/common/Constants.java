@@ -41,7 +41,6 @@ public final class Constants {
     }
 
     /** JWT 在 Redis 中的键前缀（任务3 使用） */
+    public static final String SESSION_GROUP = "gaokao:session-group:";
     public static final String REDIS_TOKEN_PREFIX = "gaokao:token:";
-    /** 验证码在 Redis 中的键前缀（任务3 使用） */
-    public static final String REDIS_CAPTCHA_PREFIX = "gaokao:captcha:";
 }

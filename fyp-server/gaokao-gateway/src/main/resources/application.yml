@@ -1,5 +1,6 @@
 server:
   port: 8080
+  address: ${GATEWAY_BIND_IP:127.0.0.1}
 
 spring:
   application:
@@ -9,34 +10,50 @@ spring:
       host: ${REDIS_HOST:127.0.0.1}
       port: ${REDIS_PORT:6379}
       timeout: 3000ms
-  # Nacos 注册发现：本地未启动 Nacos 时保持关闭，路由使用下方静态地址。
-  # 启动 Nacos 后改为 true，并把 routes 的 uri 改成 lb://user-service 等。
+  config:
+    import: classpath:fyp-cloud.yml
   cloud:
-    nacos:
-      discovery:
-        enabled: false
-        server-addr: 127.0.0.1:8848
     gateway:
-      # 避免下游长查询无限挂起；前端 axios 超时 15s，这里放宽到 30s
       httpclient:
         connect-timeout: 3000
         response-timeout: 120s
       routes:
         - id: user-service
-          uri: http://127.0.0.1:8081
+          uri: ${routes.user}
           predicates:
             - Path=/api/user/**
+        # 管理统计保留原有访问路径，优先于通用数据路由。
+        - id: analysis-service
+          uri: ${routes.analysis}
+          predicates:
+            - Path=/api/data/admin/**,/api/data/notice,/api/analysis/ping
         - id: data-service
-          uri: http://127.0.0.1:8082
+          uri: ${routes.data}
           predicates:
             - Path=/api/data/**
         - id: recommend-service
-          uri: http://127.0.0.1:8083
+          uri: ${routes.recommend}
           predicates:
             - Path=/api/recommend/**
+
+routes:
+  user: http://127.0.0.1:${USER_SERVICE_PORT:8081}
+  data: http://127.0.0.1:${DATA_SERVICE_PORT:8082}
+  recommend: http://127.0.0.1:${RECOMMEND_SERVICE_PORT:8083}
+  analysis: http://127.0.0.1:${ANALYSIS_SERVICE_PORT:8084}
 
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+---
+spring:
+  config:
+    activate:
+      on-profile: nacos
+routes:
+  user: lb://user-service
+  data: lb://data-service
+  recommend: lb://recommend-service
+  analysis: lb://analysis-service

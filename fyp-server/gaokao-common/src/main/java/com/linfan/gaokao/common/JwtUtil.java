@@ -15,7 +15,7 @@ import java.util.Date;
 public final class JwtUtil {
 
     /** 默认密钥仅用于本地开发，生产环境必须通过环境变量覆盖 */
-    private static final String DEFAULT_SECRET = "gaokao-fyp-dev-secret-key-please-change-in-prod";
+    static final String DEFAULT_SECRET = "gaokao-fyp-dev-secret-key-please-change-in-prod";
 
     private static final long EXPIRE_MILLIS = 24 * 60 * 60 * 1000L;
 
@@ -33,13 +33,18 @@ public final class JwtUtil {
      * @param jti    token 唯一标识（用于 Redis 白名单与登出失效）
      */
     public static String createToken(Long userId, String role, String jti) {
+        return createToken(userId, role, jti, false, EXPIRE_MILLIS);
+    }
+
+    public static String createToken(Long userId, String role, String jti, boolean temporary, long lifetime) {
         long now = System.currentTimeMillis();
         return Jwts.builder()
                 .id(jti)
                 .subject(String.valueOf(userId))
                 .claim(Constants.HEADER_ROLE, role)
+                .claim("temporary", temporary)
                 .issuedAt(new Date(now))
-                .expiration(new Date(now + EXPIRE_MILLIS))
+                .expiration(new Date(now + lifetime))
                 .signWith(KEY)
                 .compact();
     }

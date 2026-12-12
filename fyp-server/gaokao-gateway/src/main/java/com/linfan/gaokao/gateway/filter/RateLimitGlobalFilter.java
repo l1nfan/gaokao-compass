@@ -53,13 +53,13 @@ public class RateLimitGlobalFilter implements GlobalFilter, Ordered {
                     }
                     return Mono.just(count == null ? 0L : count);
                 })
+                .onErrorReturn(0L) // 只对 Redis 计数失败降级，禁止重放下游请求
                 .flatMap(count -> {
                     if (count > rule.limit) {
                         return tooMany(exchange, rule);
                     }
                     return chain.filter(exchange);
-                })
-                .onErrorResume(e -> chain.filter(exchange));
+                });
     }
 
     private Rule ruleFor(String path, HttpMethod method) {
@@ -67,8 +67,7 @@ public class RateLimitGlobalFilter implements GlobalFilter, Ordered {
             return new Rule("login", 30);
         }
         if (HttpMethod.POST.equals(method)
-                && ("/api/user/auth/captcha".equals(path)
-                || "/api/user/auth/email-code".equals(path)
+                && ("/api/user/auth/email-code".equals(path)
                 || "/api/user/auth/reset-password".equals(path))) {
             return new Rule("auth", 20);
         }
@@ -83,6 +82,7 @@ public class RateLimitGlobalFilter implements GlobalFilter, Ordered {
                     || path.startsWith("/api/data/major/")
                     || path.startsWith("/api/data/score/")
                     || path.startsWith("/api/data/ranking/")
+                    || "/api/data/coverage".equals(path)
                     || "/api/data/notice".equals(path)) {
                 return new Rule("public-data", 600);
             }

@@ -1,12 +1,15 @@
 package com.linfan.gaokao.gateway;
 
+import com.linfan.gaokao.common.DeploymentGuard;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.cloud.client.discovery.EnableDiscoveryClient;
+import org.springframework.context.annotation.Import;
 
 /**
  * API 网关启动类。
  */
+@Import(DeploymentGuard.class)
 @SpringBootApplication
 @EnableDiscoveryClient
 public class GatewayApplication {

@@ -16,13 +16,17 @@ public class SysUser {
     private Long id;
     private String username;
     private String passwordHash;
-    private String phone;
     private String email;
     /** STUDENT / PARENT / ADMIN */
     private String role;
     /** 1=正常 0=禁用 */
     private Integer status;
     private LocalDateTime lastLoginTime;
+    private LocalDateTime temporaryPasswordExpiresAt;
+
+    public LocalDateTime getTemporaryPasswordExpiresAt() { return temporaryPasswordExpiresAt; }
+    public void setTemporaryPasswordExpiresAt(LocalDateTime expires) { this.temporaryPasswordExpiresAt = expires; }
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -48,14 +52,6 @@ public class SysUser {
 
     public void setPasswordHash(String passwordHash) {
         this.passwordHash = passwordHash;
-    }
-
-    public String getPhone() {
-        return phone;
-    }
-
-    public void setPhone(String phone) {
-        this.phone = phone;
     }
 
     public String getEmail() {
