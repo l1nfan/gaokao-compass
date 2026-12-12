@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
+import { onSessionExpired } from '../api/http'
 
 import MainLayout from '../layouts/MainLayout.vue'
 import LoginView from '../views/LoginView.vue'
@@ -121,11 +122,30 @@ const router = createRouter({
 })
 
 // 路由守卫：未登录跳登录页；已登录但角色不匹配时跳回本角色首页
-router.beforeEach((to) => {
+onSessionExpired((url) => {
   const auth = useAuthStore()
+  auth.clearSession()
+  const current = router.currentRoute.value
+  // 登录页守卫主动检查凭证时，交给本次导航完成跳转。
+  if (current.path !== '/login' && url !== '/user/auth/me' && url !== '/user/auth/logout') {
+    router.replace({ path: '/login', query: { redirect: current.fullPath } })
+  }
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+
+  if (auth.isLoggedIn && auth.user?.mustChangePassword && to.path !== '/login') return '/login'
 
   if (to.meta.public) {
     if (auth.isLoggedIn && to.path === '/login') {
+      // 令牌可能已过期或在其他设备上注销，不能仅凭本地存储拒绝进入登录页。
+      try {
+        await auth.refreshMe()
+      } catch {
+        return true
+      }
+      if (!auth.isLoggedIn || auth.user?.mustChangePassword) return true
       return ROLE_HOME[auth.role] || '/student'
     }
     return true

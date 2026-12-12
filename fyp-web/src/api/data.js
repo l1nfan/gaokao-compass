@@ -90,3 +90,7 @@ export function getNotice() {
   return http.get('/data/notice')
 }
 
+
+export function getCoverage(params) {
+  return http.get('/data/coverage', { params })
+}

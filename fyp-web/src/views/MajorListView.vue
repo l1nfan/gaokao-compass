@@ -59,8 +59,8 @@
             <el-link type="primary" @click="goDetail(row)">{{ row.majorName }}</el-link>
           </template>
         </el-table-column>
-        <el-table-column prop="schoolCount" label="开设院校数" width="110" sortable />
-        <el-table-column label="招生计划数" width="120" sortable>
+        <el-table-column prop="schoolCount" label="开设院校数" width="110" />
+        <el-table-column label="招生计划数" width="120">
           <template #default="{ row }">{{ formatNumber(row.planTotal) }}</template>
         </el-table-column>
         <el-table-column label="平均学费（元/年）" width="150">
@@ -73,36 +73,36 @@
         </el-table-column>
       </el-table>
       <div class="pager">
-        <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
-                       :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next, jumper"
-                       @current-change="load" @size-change="onSizeChange" />
+        <SearchPagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
+                       :page-sizes="[10, 20, 50, 100]"
+                       @current-change="load" @size-change="onSearch" />
       </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { defaultYear } from '../composables/useExamScope'
+import SearchPagination from '../components/SearchPagination.vue'
+import { reactive } from 'vue'
+import { useScopedSearch } from '../composables/useScopedSearch'
+import { useRoute, useRouter } from 'vue-router'
 import { getMajorFilters, getMajorPage } from '../api/data'
 
 const router = useRouter()
 
-const filters = reactive({ provinces: [], years: [], categories: [], batches: [], subjectRequirements: [] })
+const initial = useRoute().query
 const query = reactive({
-  keyword: '',
-  province: '广东',
-  examYear: 2025,
-  category: '物理类',
-  batch: '',
-  subjectRequirement: '',
-  sortBy: 'schoolCount',
-  page: 1,
-  size: 20
+  keyword: initial.keyword || '',
+  province: initial.province ?? '广东',
+  examYear: initial.examYear === '' ? null : Number(initial.examYear) || defaultYear,
+  category: initial.category ?? '物理类',
+  batch: initial.batch || '',
+  subjectRequirement: initial.subjectRequirement || '',
+  sortBy: initial.sortBy || 'schoolCount',
+  page: Math.max(1, Math.min(200, parseInt(initial.page, 10) || 1)),
+  size: [10, 20, 50, 100].includes(Number(initial.size)) ? Number(initial.size) : 20
 })
-const records = ref([])
-const total = ref(0)
-const loading = ref(false)
 
 function formatNumber(v) {
   if (v === null || v === undefined || v === '') return '—'
@@ -110,80 +110,31 @@ function formatNumber(v) {
   return Number.isNaN(n) ? String(v) : n.toLocaleString('zh-CN')
 }
 
-async function load() {
-  loading.value = true
-  try {
-    const data = await getMajorPage({
-      keyword: query.keyword || undefined,
-      province: query.province || undefined,
-      examYear: query.examYear || undefined,
-      category: query.category || undefined,
-      batch: query.batch || undefined,
-      subjectRequirement: query.subjectRequirement || undefined,
-      sortBy: query.sortBy,
-      page: query.page,
-      size: query.size
-    })
-    records.value = data.records || []
-    total.value = data.total || 0
-  } finally {
-    loading.value = false
-  }
-}
-
-async function loadFilters() {
-  const data = await getMajorFilters({
+const { filters, records, total, loading, load, onSearch, onScopeChange } =
+  useScopedSearch(query, getMajorFilters, () => getMajorPage({
+    keyword: query.keyword || undefined,
     province: query.province || undefined,
-    examYear: query.examYear || undefined
-  })
-  Object.assign(filters, {
-    provinces: data.provinces || [],
-    years: data.years || [],
-    categories: data.categories || [],
-    batches: data.batches || [],
-    subjectRequirements: data.subjectRequirements || []
-  })
-  // 切换省份/年份后，若已选批次/选科不在新选项中则清空，避免查空
-  if (query.batch && !filters.batches.some((o) => o.value === query.batch)) query.batch = ''
-  if (query.subjectRequirement &&
-      !filters.subjectRequirements.some((o) => o.value === query.subjectRequirement)) {
-    query.subjectRequirement = ''
-  }
-}
-
-function onScopeChange() {
-  loadFilters().catch(() => {})
-  query.page = 1
-  load()
-}
-
-function onSearch() {
-  query.page = 1
-  load()
-}
+    examYear: query.examYear || undefined,
+    category: query.category || undefined,
+    batch: query.batch || undefined,
+    subjectRequirement: query.subjectRequirement || undefined,
+    sortBy: query.sortBy,
+    page: query.page,
+    size: query.size
+  }))
 
 function onReset() {
   Object.assign(query, {
-    keyword: '', province: '广东', examYear: 2025, category: '物理类', batch: '',
+    keyword: '', province: '广东', examYear: defaultYear, category: '物理类', batch: '',
     subjectRequirement: '', sortBy: 'schoolCount', page: 1, size: 20
   })
-  loadFilters().catch(() => {})
-  load()
-}
-
-function onSizeChange() {
-  query.page = 1
-  load()
+  return onScopeChange()
 }
 
 function goDetail(row) {
-  router.push({ path: '/majors/detail', query: { name: row.majorName } })
+  router.push({ path: '/majors/detail', query: { ...query, name: row.majorName, from: 'majors',
+    province: query.province || '', examYear: query.examYear || '', category: query.category || '' } })
 }
-
-onMounted(async () => {
-  // 筛选选项与列表并行加载：列表不被筛选器查询阻塞
-  await Promise.all([loadFilters().catch(() => {}), load()])
-})
 </script>
 
 <style scoped>

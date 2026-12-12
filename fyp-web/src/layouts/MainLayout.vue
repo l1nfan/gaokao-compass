@@ -10,7 +10,8 @@
       <div class="user-area">
         <el-tag size="small" :type="roleTagType">{{ roleLabel }}</el-tag>
         <template v-if="auth.isLoggedIn">
-          <span class="username">{{ auth.user?.username }}</span>
+          <span class="username" :title="auth.user?.username">{{ auth.user?.username }}</span>
+          <ChangeUsername link />
           <el-button link type="primary" @click="passwordVisible = true">修改密码</el-button>
           <el-button link type="primary" @click="onLogout">退出</el-button>
         </template>
@@ -27,32 +28,19 @@
       <router-view />
     </el-main>
 
-    <el-dialog v-model="passwordVisible" title="修改密码" width="420px">
-      <el-form :model="passwordForm" label-width="90px">
-        <el-form-item label="原密码">
-          <el-input v-model="passwordForm.oldPassword" type="password" show-password placeholder="请输入当前密码" />
-        </el-form-item>
-        <el-form-item label="新密码">
-          <el-input v-model="passwordForm.newPassword" type="password" show-password placeholder="6-32 位" />
-        </el-form-item>
-        <el-form-item label="确认新密码">
-          <el-input v-model="passwordForm.confirmPassword" type="password" show-password placeholder="请再次输入新密码" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="passwordVisible = false">取消</el-button>
-        <el-button type="primary" :loading="changingPassword" @click="onChangePassword">确认修改</el-button>
-      </template>
+    <el-dialog v-model="passwordVisible" title="修改密码" width="min(420px, 95vw)" destroy-on-close>
+      <ChangePassword @cancel="passwordVisible = false" />
     </el-dialog>
   </el-container>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import ChangePassword from '../components/ChangePassword.vue'
+import ChangeUsername from '../components/ChangeUsername.vue'
 import { useAuthStore } from '../stores/auth'
-import * as authApi from '../api/auth'
 import { getNotice } from '../api/data'
 
 const auth = useAuthStore()
@@ -115,8 +103,6 @@ const activeMenu = computed(() => {
 
 const notice = ref('')
 const passwordVisible = ref(false)
-const changingPassword = ref(false)
-const passwordForm = reactive({ oldPassword: '', newPassword: '', confirmPassword: '' })
 
 async function loadNotice() {
   try {
@@ -133,30 +119,6 @@ async function loadNotice() {
 function dismissNotice() {
   localStorage.setItem('dismissedNotice', notice.value)
   notice.value = ''
-}
-
-async function onChangePassword() {
-  if (!passwordForm.oldPassword || !passwordForm.newPassword || !passwordForm.confirmPassword) {
-    ElMessage.warning('请填写原密码、新密码和确认新密码')
-    return
-  }
-  if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-    ElMessage.warning('两次输入的新密码不一致')
-    return
-  }
-  changingPassword.value = true
-  try {
-    await authApi.changePassword({
-      oldPassword: passwordForm.oldPassword,
-      newPassword: passwordForm.newPassword
-    })
-    ElMessage.success('密码已修改，请使用新密码重新登录')
-    passwordVisible.value = false
-    await auth.logout()
-    router.replace('/login')
-  } finally {
-    changingPassword.value = false
-  }
 }
 
 async function onLogout() {
@@ -198,6 +160,7 @@ onMounted(() => {
 }
 .menu {
   flex: 1;
+  min-width: 0;
   border-bottom: none;
 }
 .user-area {
@@ -205,9 +168,34 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
 }
+.user-area :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 .username {
+  max-width: 9em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: #606266;
   font-size: 14px;
+}
+@media (max-width: 760px) {
+  .header {
+    height: auto;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 10px;
+    padding: 0 12px 10px;
+  }
+  .user-area {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+  }
+  .username {
+    margin-right: auto;
+  }
 }
 .main {
   background: #f5f7fa;

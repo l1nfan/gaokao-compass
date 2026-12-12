@@ -7,16 +7,30 @@ const USER_KEY = 'user'
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref(localStorage.getItem(TOKEN_KEY) || '')
-  const user = ref(JSON.parse(localStorage.getItem(USER_KEY) || 'null'))
+  const user = ref(null)
 
   const isLoggedIn = computed(() => !!token.value)
   const role = computed(() => user.value?.role || '')
 
+  // 从旧缓存恢复和收到接口响应时都只保留当前 UserVO 的字段。
+  function saveUser({ id, role, username, email, profile, mustChangePassword }) {
+    user.value = { id, role, username, email, profile, mustChangePassword }
+    localStorage.setItem(USER_KEY, JSON.stringify(user.value))
+  }
+
+  const cachedUser = localStorage.getItem(USER_KEY)
+  if (cachedUser) {
+    try {
+      saveUser(JSON.parse(cachedUser))
+    } catch {
+      clearSession()
+    }
+  }
+
   function save(t, u) {
     token.value = t
-    user.value = u
     localStorage.setItem(TOKEN_KEY, t)
-    localStorage.setItem(USER_KEY, JSON.stringify(u))
+    saveUser(u)
   }
 
   async function login(credentials) {
@@ -29,11 +43,22 @@ export const useAuthStore = defineStore('auth', () => {
     return authApi.register(payload)
   }
 
-  async function refreshMe() {
-    const me = await authApi.getMe()
-    user.value = me
-    localStorage.setItem(USER_KEY, JSON.stringify(me))
+  async function updateCurrentUser(request) {
+    const currentToken = token.value
+    // 请求拦截器从本地存储取令牌，其他标签页切换账号后不能误改新用户的信息。
+    if (!currentToken || localStorage.getItem(TOKEN_KEY) !== currentToken) return
+    const me = await request()
+    if (token.value !== currentToken || localStorage.getItem(TOKEN_KEY) !== currentToken) return
+    saveUser(me)
     return me
+  }
+
+  function refreshMe() {
+    return updateCurrentUser(authApi.getMe)
+  }
+
+  function changeUsername(username) {
+    return updateCurrentUser(() => authApi.changeUsername(username))
   }
 
   async function logout() {
@@ -42,11 +67,15 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (e) {
       // token 已失效时忽略
     }
+    clearSession()
+  }
+
+  function clearSession() {
     token.value = ''
     user.value = null
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, user, isLoggedIn, role, login, register, refreshMe, logout, save }
+  return { token, user, isLoggedIn, role, login, register, refreshMe, changeUsername, logout, save, clearSession }
 })

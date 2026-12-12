@@ -6,72 +6,34 @@
                   title="游客浏览：登录后可查看、评估、分享和导出自己的志愿方案。" />
         <el-card>
           <div class="toolbar no-print">
-            <el-select v-model="selectedPlanId" placeholder="选择要评估的方案" style="width: 300px"
+            <el-select v-model="selectedPlanId" :disabled="busy" placeholder="选择要评估的方案" style="width: 300px"
                        @change="loadAssessment">
               <el-option v-for="p in plans" :key="p.id"
                          :label="`${p.name}（${p.status === 'CONFIRMED' ? '已确认' : '草稿'}）`" :value="p.id" />
             </el-select>
             <el-button @click="loadAssessment">刷新</el-button>
-            <el-button :disabled="toolbarDisabled" @click="onRename">重命名</el-button>
+            <el-button :disabled="readOnly" @click="onRename">重命名</el-button>
             <el-button :disabled="toolbarDisabled" @click="onDuplicate">复制方案</el-button>
             <el-button type="warning" plain :disabled="toolbarDisabled" @click="openShare">分享方案</el-button>
             <el-button type="primary" plain :disabled="toolbarDisabled" @click="onExportCsv">导出 Excel（CSV）</el-button>
             <el-button type="success" plain :disabled="toolbarDisabled" @click="onExportPdf">导出 PDF</el-button>
-            <el-button :disabled="toolbarDisabled" @click="onRecompute">重新评估</el-button>
-            <el-button v-if="aiEnabled" type="primary" plain :disabled="toolbarDisabled"
+            <el-button :disabled="readOnly" @click="onRecompute">重新评估</el-button>
+            <el-button v-if="aiEnabled" type="primary" plain :disabled="toolbarDisabled || !assessment"
                        :loading="aiAuditing" @click="onAiAudit">AI 体检</el-button>
           </div>
 
           <el-alert type="info" :closable="false" show-icon class="model-note"
-                    title="概率为基于近三年录取数据的模型估计（位次法 + 线差法加权）；回测显示冲/稳/保实际录取率约为 16.6% / 56.7% / 93.6%，仅供参考。数据更新后可点“重新评估”刷新概率（不改变志愿内容）。" />
+                    title="模型根据历史录取门槛估算概率。覆盖率表示已评估的志愿占比，缺少数据的志愿不计入均值。模拟确认后的方案只能复制为草稿再调整。" />
 
           <template v-if="assessment">
-            <el-descriptions :column="4" border class="desc">
-              <el-descriptions-item label="方案名称">{{ assessment.name }}</el-descriptions-item>
-              <el-descriptions-item label="状态">
-                <el-tag size="small" :type="assessment.status === 'CONFIRMED' ? 'success' : 'info'">
-                  {{ assessment.status === 'CONFIRMED' ? '已确认' : '草稿' }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="省份/科类">{{ assessment.province }} / {{ assessment.category }}</el-descriptions-item>
-              <el-descriptions-item label="分数/位次">{{ assessment.score ?? '—' }} 分 / {{ assessment.rankNo ?? '—' }} 位</el-descriptions-item>
-              <el-descriptions-item label="志愿数量">{{ assessment.itemCount }} 个</el-descriptions-item>
-              <el-descriptions-item label="风险等级">
-                <el-tag size="small" :type="riskTagType(assessment.riskLevel)">{{ assessment.riskLevel }}</el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="平均录取概率">
-                {{ (assessment.probabilities.average * 100).toFixed(1) }}%
-              </el-descriptions-item>
-              <el-descriptions-item label="至少一个录取（近似）">
-                {{ assessment.probabilities.atLeastOneAdmittedPercent }}%
-              </el-descriptions-item>
-              <el-descriptions-item label="冲 / 稳 / 保" :span="2">
-                <el-tag type="danger" effect="plain" size="small">冲 {{ assessment.gradient.chong }}</el-tag>
-                <el-tag type="warning" effect="plain" size="small" class="ml">稳 {{ assessment.gradient.wen }}</el-tag>
-                <el-tag type="success" effect="plain" size="small" class="ml">保 {{ assessment.gradient.bao }}</el-tag>
-                <el-tag type="info" effect="plain" size="small" class="ml">待评估 {{ assessment.gradient.unknown }}</el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="志愿顺序">
-                <el-tag size="small" :type="assessment.orderOk ? 'success' : 'warning'">
-                  {{ assessment.orderOk ? '符合冲→稳→保梯度' : '未按冲→稳→保排列' }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="说明" :span="2">
-                {{ assessment.probabilities.note }}
-              </el-descriptions-item>
-            </el-descriptions>
-
-            <div v-if="assessment.gradient.tips && assessment.gradient.tips.length" class="tips">
-              <el-alert v-for="(tip, i) in assessment.gradient.tips" :key="i" :title="tip"
-                        type="warning" :closable="false" show-icon class="tip" />
-            </div>
+            <PlanSummary :plan="assessment" />
 
             <div v-if="aiEnabled" class="ai-audit-card">
               <div class="ai-audit-head">
                 <div>
                   <span class="ai-badge">✨ AI</span>
                   <b>方案体检</b>
-                  <span class="sub">基于当前方案的真实评估数据，只给诊断和建议，不直接修改方案</span>
+                  <span class="sub">体检时会向 DeepSeek 发送成绩、志愿和评估摘要，不会修改方案</span>
                 </div>
                 <el-button size="small" type="primary" plain :loading="aiAuditing" @click="onAiAudit">
                   {{ aiAudit ? '重新体检' : '开始体检' }}
@@ -94,28 +56,7 @@
               </div>
             </div>
 
-            <el-table :data="assessment.items" border stripe class="item-table">
-              <el-table-column prop="sortOrder" label="序号" width="64" />
-              <el-table-column prop="schoolName" label="院校名称" min-width="160" />
-              <el-table-column prop="majorName" label="专业名称" min-width="160" />
-              <el-table-column prop="batch" label="批次" width="100" />
-              <el-table-column label="录取概率" width="220">
-                <template #default="{ row }">
-                  <el-progress v-if="row.probability !== null && row.probability !== undefined"
-                               :percentage="Math.round(Number(row.probability) * 1000) / 10"
-                               :color="probColor(row.probability)" />
-                  <span v-else class="muted">待评估</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="分档" width="80">
-                <template #default="{ row }">
-                  <el-tag v-if="row.bucket" size="small" :type="bucketType(row.bucket)">{{ row.bucket }}</el-tag>
-                  <span v-else class="muted">—</span>
-                </template>
-              </el-table-column>
-              <el-table-column prop="predictedRank" label="预测门槛位次" width="120" />
-              <el-table-column prop="subjectRequirement" label="选科要求" min-width="150" />
-            </el-table>
+            <PlanItems :items="assessment.items" />
           </template>
           <el-empty v-else description="请选择方案后查看评估结果" :image-size="70" />
         </el-card>
@@ -125,7 +66,7 @@
         <el-card>
           <div class="compare-select">
             <span class="label">选择 2~6 套方案进行对比：</span>
-            <el-checkbox-group v-model="compareIds">
+            <el-checkbox-group v-model="compareIds" :max="6" :disabled="comparing" @change="compare = null">
               <el-checkbox v-for="p in plans" :key="p.id" :value="p.id" class="plan-check">
                 {{ p.name }}（{{ p.status === 'CONFIRMED' ? '已确认' : '草稿' }}）
               </el-checkbox>
@@ -134,6 +75,7 @@
               开始对比
             </el-button>
           </div>
+          <el-alert v-if="compare?.note" :type="compare.versionMismatch ? 'warning' : 'info'" :title="compare.note" :closable="false" show-icon />
           <el-table v-if="compare" :data="compare.plans" border stripe class="compare-table">
             <el-table-column prop="name" label="方案名称" min-width="150" />
             <el-table-column prop="status" label="状态" width="90">
@@ -146,16 +88,19 @@
             <el-table-column prop="score" label="分数" width="80" />
             <el-table-column prop="rankNo" label="位次" width="100" />
             <el-table-column prop="itemCount" label="志愿数" width="80" />
+            <el-table-column label="模型 / 数据版本" min-width="180">
+              <template #default="{ row }">{{ row.modelVersion || '—' }} / {{ row.dataVersion || '—' }}</template>
+            </el-table-column>
             <el-table-column label="冲/稳/保" width="150">
               <template #default="{ row }">
                 {{ row.gradient.chong }} / {{ row.gradient.wen }} / {{ row.gradient.bao }}
               </template>
             </el-table-column>
             <el-table-column label="平均概率" width="110">
-              <template #default="{ row }">{{ (row.probabilities.average * 100).toFixed(1) }}%</template>
+              <template #default="{ row }">{{ averageText(row.probabilities) }}</template>
             </el-table-column>
-            <el-table-column label="至少一个录取" width="120">
-              <template #default="{ row }">{{ row.probabilities.atLeastOneAdmittedPercent }}%</template>
+            <el-table-column label="评估覆盖率" min-width="180">
+              <template #default="{ row }">{{ coverageText(row.probabilities) }}</template>
             </el-table-column>
             <el-table-column label="风险等级" width="110">
               <template #default="{ row }">
@@ -164,8 +109,8 @@
             </el-table-column>
             <el-table-column label="顺序" width="150">
               <template #default="{ row }">
-                <el-tag size="small" :type="row.orderOk ? 'success' : 'warning'">
-                  {{ row.orderOk ? '符合梯度' : '未按梯度' }}
+                <el-tag size="small" :type="row.orderOk == null ? 'info' : row.orderOk ? 'success' : 'warning'">
+                  {{ orderText(row) }}
                 </el-tag>
               </template>
             </el-table-column>
@@ -218,62 +163,8 @@
 
     <el-dialog v-model="childDialogVisible" title="孩子方案评估（只读）" width="82%">
       <template v-if="childAssessment">
-        <el-descriptions :column="4" border class="desc">
-          <el-descriptions-item label="方案名称">{{ childAssessment.name }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
-            <el-tag size="small" :type="childAssessment.status === 'CONFIRMED' ? 'success' : 'info'">
-              {{ childAssessment.status === 'CONFIRMED' ? '已确认' : '草稿' }}
-            </el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="省份/科类">{{ childAssessment.province }} / {{ childAssessment.category }}</el-descriptions-item>
-          <el-descriptions-item label="分数/位次">{{ childAssessment.score ?? '—' }} 分 / {{ childAssessment.rankNo ?? '—' }} 位</el-descriptions-item>
-          <el-descriptions-item label="志愿数量">{{ childAssessment.itemCount }} 个</el-descriptions-item>
-          <el-descriptions-item label="风险等级">
-            <el-tag size="small" :type="riskTagType(childAssessment.riskLevel)">{{ childAssessment.riskLevel }}</el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="平均录取概率">
-            {{ (childAssessment.probabilities.average * 100).toFixed(1) }}%
-          </el-descriptions-item>
-          <el-descriptions-item label="至少一个录取（近似）">
-            {{ childAssessment.probabilities.atLeastOneAdmittedPercent }}%
-          </el-descriptions-item>
-          <el-descriptions-item label="冲 / 稳 / 保" :span="2">
-            <el-tag type="danger" effect="plain" size="small">冲 {{ childAssessment.gradient.chong }}</el-tag>
-            <el-tag type="warning" effect="plain" size="small" class="ml">稳 {{ childAssessment.gradient.wen }}</el-tag>
-            <el-tag type="success" effect="plain" size="small" class="ml">保 {{ childAssessment.gradient.bao }}</el-tag>
-            <el-tag type="info" effect="plain" size="small" class="ml">待评估 {{ childAssessment.gradient.unknown }}</el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="志愿顺序">
-            <el-tag size="small" :type="childAssessment.orderOk ? 'success' : 'warning'">
-              {{ childAssessment.orderOk ? '符合冲→稳→保梯度' : '未按冲→稳→保排列' }}
-            </el-tag>
-          </el-descriptions-item>
-        </el-descriptions>
-        <div v-if="childAssessment.gradient.tips && childAssessment.gradient.tips.length" class="tips">
-          <el-alert v-for="(tip, i) in childAssessment.gradient.tips" :key="i" :title="tip"
-                    type="warning" :closable="false" show-icon class="tip" />
-        </div>
-        <el-table :data="childAssessment.items" border stripe>
-          <el-table-column prop="sortOrder" label="序号" width="64" />
-          <el-table-column prop="schoolName" label="院校名称" min-width="160" />
-          <el-table-column prop="majorName" label="专业名称" min-width="160" />
-          <el-table-column prop="batch" label="批次" width="100" />
-          <el-table-column label="录取概率" width="220">
-            <template #default="{ row }">
-              <el-progress v-if="row.probability !== null && row.probability !== undefined"
-                           :percentage="Math.round(Number(row.probability) * 1000) / 10"
-                           :color="probColor(row.probability)" />
-              <span v-else class="muted">待评估</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="分档" width="80">
-            <template #default="{ row }">
-              <el-tag v-if="row.bucket" size="small" :type="bucketType(row.bucket)">{{ row.bucket }}</el-tag>
-              <span v-else class="muted">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="predictedRank" label="预测门槛位次" width="120" />
-        </el-table>
+        <PlanSummary :plan="childAssessment" />
+        <PlanItems :items="childAssessment.items" />
       </template>
       <el-empty v-else description="加载中..." :image-size="60" />
       <template #footer>
@@ -282,7 +173,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="shareDialogVisible" title="方案只读分享" width="560px">
+    <el-dialog v-model="shareDialogVisible" :title="'只读分享 · ' + (shareInfo?.planName || '')" width="560px">
       <el-alert type="info" :closable="false" show-icon
                 title="分享码只包含方案信息、志愿项与概率，不包含账号和联系方式；分享码有效期为 30 天，过期后需要重新生成。" />
       <div v-if="shareInfo?.shareCode && !shareInfo?.expired" class="share-box">
@@ -318,6 +209,9 @@
 </template>
 
 <script setup>
+import { riskTagType, averageText, coverageText, orderText } from '../utils/plan'
+import PlanSummary from '../components/PlanSummary.vue'
+import PlanItems from '../components/PlanItems.vue'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
@@ -338,11 +232,15 @@ const activeTab = ref('assessment')
 const plans = ref([])
 const selectedPlanId = ref(null)
 const assessment = ref(null)
-const toolbarDisabled = computed(() => auth.isLoggedIn && !selectedPlanId.value)
+const busy = ref(false)
+const toolbarDisabled = computed(() => busy.value || (auth.isLoggedIn && !selectedPlanId.value))
+const readOnly = computed(() => toolbarDisabled.value || assessment.value?.status === 'CONFIRMED'
+  || plans.value.find(p => p.id === selectedPlanId.value)?.status === 'CONFIRMED')
 const aiEnabled = ref(false)
 const aiAuditing = ref(false)
 const aiAudit = ref(null)
 const aiAuditError = ref('')
+let assessmentSeq = 0
 const compareIds = ref([])
 const compare = ref(null)
 const comparing = ref(false)
@@ -361,15 +259,6 @@ const shareLink = computed(() => {
   return code && !shareInfo.value?.expired ? `${window.location.origin}/share/${code}` : ''
 })
 
-const riskTagType = (level) => {
-  if (!level) return 'info'
-  if (level.includes('高')) return 'danger'
-  if (level.includes('偏') || level.includes('不足')) return 'warning'
-  if (level.includes('均衡')) return 'success'
-  return 'info'
-}
-const bucketType = (bucket) => (bucket === '冲' ? 'danger' : bucket === '稳' ? 'warning' : 'success')
-const probColor = (p) => (p >= 0.7 ? '#67c23a' : p >= 0.35 ? '#e6a23c' : '#f56c6c')
 const aiLevelType = (level) => (level === '高' ? 'danger' : level === '中' ? 'warning' : 'success')
 
 async function loadAiStatus() {
@@ -385,17 +274,19 @@ async function onAiAudit() {
   if (!(await ensureLogin('登录后才能使用 AI 方案体检'))) {
     return
   }
-  if (!selectedPlanId.value) {
-    return
-  }
+  const id = selectedPlanId.value
+  const seq = assessmentSeq
+  if (!id || !assessment.value || aiAuditing.value) return
+  const isCurrent = () => seq === assessmentSeq && id === selectedPlanId.value
   aiAuditing.value = true
   aiAuditError.value = ''
   try {
-    aiAudit.value = await auditPlan(selectedPlanId.value)
+    const audit = await auditPlan(id)
+    if (isCurrent()) aiAudit.value = audit
   } catch (e) {
-    aiAuditError.value = e?.message ? String(e.message) : 'AI 方案体检失败，请稍后重试'
+    if (isCurrent()) aiAuditError.value = e?.message || 'AI 方案体检失败，请稍后重试'
   } finally {
-    aiAuditing.value = false
+    if (isCurrent()) aiAuditing.value = false
   }
 }
 
@@ -415,18 +306,30 @@ async function loadAssessment() {
     await ensureLogin('登录后才能查看方案评估')
     return
   }
-  if (!selectedPlanId.value) return
+  const seq = ++assessmentSeq
+  const id = selectedPlanId.value
+  assessment.value = null
+  aiAuditing.value = false
   aiAudit.value = null
   aiAuditError.value = ''
-  assessment.value = await getPlanAssessment(selectedPlanId.value)
+  if (!id) return
+  const data = await getPlanAssessment(id)
+  if (seq === assessmentSeq && id === selectedPlanId.value) assessment.value = data
 }
 
 async function onRecompute() {
   if (!(await ensureLogin('登录后才能重新评估方案'))) {
     return
   }
-  await recomputePlan(selectedPlanId.value)
-  await loadAssessment()
+  if (readOnly.value) return
+  busy.value = true
+  try {
+    await recomputePlan(selectedPlanId.value)
+    await loadAssessment()
+    compare.value = null
+  } finally {
+    busy.value = false
+  }
   ElMessage.success('已重新评估（仅更新概率，不改变志愿内容）')
 }
 
@@ -441,12 +344,16 @@ async function onRename() {
       inputPattern: /\S+/,
       inputErrorMessage: '方案名称不能为空'
     })
+    if (readOnly.value) return
+    busy.value = true
     await updatePlan(selectedPlanId.value, { name: value.trim() })
     await loadPlans()
     await loadAssessment()
     ElMessage.success('方案已重命名')
   } catch (e) {
-    // 用户取消
+    // 用户取消，接口错误由拦截器提示。
+  } finally {
+    busy.value = false
   }
 }
 
@@ -454,10 +361,15 @@ async function onDuplicate() {
   if (!(await ensureLogin('登录后才能复制方案'))) {
     return
   }
-  const data = await duplicatePlan(selectedPlanId.value)
-  await loadPlans()
-  selectedPlanId.value = data.id
-  await loadAssessment()
+  busy.value = true
+  try {
+    const data = await duplicatePlan(selectedPlanId.value)
+    await loadPlans()
+    selectedPlanId.value = data.id
+    await loadAssessment()
+  } finally {
+    busy.value = false
+  }
   ElMessage.success('已复制方案（包含全部志愿项）')
 }
 
@@ -465,12 +377,18 @@ async function openShare() {
   if (!(await ensureLogin('登录后才能分享方案'))) {
     return
   }
-  shareInfo.value = await getPlanShare(selectedPlanId.value)
+  const id = selectedPlanId.value
+  const info = await getPlanShare(id)
+  if (id !== selectedPlanId.value || info.planId !== id) return
+  shareInfo.value = info
   shareDialogVisible.value = true
 }
 
 async function onGenerateShare() {
-  shareInfo.value = await createPlanShare(selectedPlanId.value)
+  const current = shareInfo.value
+  const info = await createPlanShare(current.planId)
+  if (current !== shareInfo.value) return
+  shareInfo.value = info
   ElMessage.success('分享码已生成')
 }
 
@@ -480,8 +398,11 @@ async function onRevokeShare() {
   } catch (e) {
     return
   }
-  await revokePlanShare(selectedPlanId.value)
-  shareInfo.value = await getPlanShare(selectedPlanId.value)
+  const current = shareInfo.value
+  await revokePlanShare(current.planId)
+  const info = await getPlanShare(current.planId)
+  if (current !== shareInfo.value) return
+  shareInfo.value = info
   ElMessage.success('已取消分享')
 }
 
@@ -507,16 +428,9 @@ async function onExportCsv() {
   if (!(await ensureLogin('登录后才能导出方案'))) {
     return
   }
-  const blob = await exportPlanCsv(selectedPlanId.value)
-  const file = new Blob([blob], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(file)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `志愿方案-${assessment.value?.name || selectedPlanId.value}.csv`
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  const id = selectedPlanId.value
+  const name = assessment.value?.name || id
+  downloadBlob(await exportPlanCsv(id), `志愿方案-${name}.csv`)
   ElMessage.success('已导出 CSV，可用 Excel 打开')
 }
 
@@ -527,22 +441,10 @@ async function onExportPdf() {
   if (!selectedPlanId.value) {
     return
   }
-  const blob = await exportPlanPdfApi(selectedPlanId.value)
-  const file = new Blob([blob], { type: 'application/pdf' })
-  const url = URL.createObjectURL(file)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `志愿方案-${assessment.value?.name || selectedPlanId.value}.pdf`
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  const id = selectedPlanId.value
+  const name = assessment.value?.name || id
+  downloadBlob(await exportPlanPdfApi(id), `志愿方案-${name}.pdf`, 'application/pdf')
   ElMessage.success('PDF 已导出')
-}
-
-function onPrintPdf() {
-  ElMessage.info('在打印对话框中选择“另存为 PDF”即可导出 PDF')
-  window.print()
 }
 
 async function onCompare() {
@@ -567,13 +469,22 @@ async function loadChildren() {
   }
 }
 
+let childSeq = 0
 async function loadChildPlans() {
+  const seq = ++childSeq
+  childPlans.value = []
+  childAssessment.value = null
+  childDialogVisible.value = false
   if (!selectedChildId.value) return
-  childPlans.value = await listStudentPlans(selectedChildId.value)
+  const data = await listStudentPlans(selectedChildId.value)
+  if (seq === childSeq) childPlans.value = data
 }
 
 async function viewChildPlan(row) {
-  childAssessment.value = await getStudentPlanAssessment(selectedChildId.value, row.id)
+  const seq = ++childSeq
+  const data = await getStudentPlanAssessment(selectedChildId.value, row.id)
+  if (seq !== childSeq) return
+  childAssessment.value = data
   childDialogVisible.value = true
 }
 
@@ -633,21 +544,6 @@ onMounted(async () => {
 .guest-tip {
   margin-bottom: 12px;
 }
-.desc {
-  margin-bottom: 12px;
-}
-.ml {
-  margin-left: 6px;
-}
-.tips {
-  margin-bottom: 12px;
-}
-.tip {
-  margin-bottom: 6px;
-}
-.muted {
-  color: #c0c4cc;
-}
 .item-table {
   margin-top: 8px;
 }
@@ -677,7 +573,7 @@ onMounted(async () => {
   justify-content: flex-end;
 }
 .model-note {
-  margin-top: 10px;
+  margin: 10px 0 14px;
 }
 .ai-audit-card {
   border: 1px solid #e1eaf7;

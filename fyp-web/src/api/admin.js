@@ -18,7 +18,7 @@ export function resetUserPassword(id) {
   return http.post(`/user/admin/users/${id}/reset-password`)
 }
 
-/* ===================== 数据统计 / 参数配置（模块10，data-service） ===================== */
+/* ===================== 数据统计 / 参数配置（模块10，analysis-service） ===================== */
 
 export function getDataStats() {
   return http.get('/data/admin/stats')
@@ -37,7 +37,7 @@ export function getImportStatus() {
 }
 
 export function refreshMajorStats() {
-  return http.post('/data/admin/refresh-major-stats')
+  return http.post('/data/admin/refresh-major-stats', null, { timeout: 120000 })
 }
 
 export function getConfigs() {

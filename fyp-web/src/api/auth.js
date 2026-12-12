@@ -20,9 +20,9 @@ export function getMe() {
   return http.get('/user/auth/me')
 }
 
-/** 发送找回密码验证码（兼容旧手机号 mock 接口） */
-export function sendCaptcha(account) {
-  return http.post('/user/auth/captcha', null, { params: { account } })
+/** 更新当前用户的展示名 */
+export function changeUsername(username) {
+  return http.post('/user/auth/change-username', { username })
 }
 
 /** 发送邮箱验证码：scene = REGISTER / RESET */
@@ -72,4 +72,12 @@ export function listMyStudents() {
 /** 家长：解绑 */
 export function unbindStudent(studentUserId) {
   return http.delete(`/user/parent/students/${studentUserId}`)
+}
+
+export function listMyParents() {
+  return http.get('/user/parent/parents')
+}
+
+export function revokeParent(parentUserId) {
+  return http.delete(`/user/parent/parents/${parentUserId}`)
 }

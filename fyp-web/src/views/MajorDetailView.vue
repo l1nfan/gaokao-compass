@@ -3,25 +3,33 @@
     <el-card class="header-card">
       <div class="header">
         <div>
-          <el-button link type="primary" @click="back">← 返回专业列表</el-button>
+          <el-button link type="primary" @click="back">← 返回</el-button>
           <span class="major-name">{{ majorName }}</span>
           <span class="summary">共 {{ total }} 条招生计划</span>
         </div>
         <div class="filters">
-          <el-select v-model="query.province" clearable placeholder="考生省份" style="width: 120px">
-            <el-option v-for="p in provinces" :key="p" :label="p" :value="p" />
+          <el-select v-model="query.province" @change="onScopeChange" clearable placeholder="考生省份" style="width: 120px">
+            <el-option v-for="o in filters.provinces" :key="o.value" :label="o.value" :value="o.value" />
           </el-select>
-          <el-select v-model="query.examYear" clearable placeholder="年份（全部）" style="width: 120px">
-            <el-option v-for="y in years" :key="y" :label="y + ' 年'" :value="y" />
+          <el-select v-model="query.examYear" @change="onScopeChange" clearable placeholder="年份（全部）" style="width: 120px">
+            <el-option v-for="o in filters.years" :key="o.value" :label="o.value + ' 年'" :value="Number(o.value)" />
           </el-select>
           <el-select v-model="query.category" clearable placeholder="科类（全部）" style="width: 130px">
-            <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+            <el-option v-for="o in filters.categories" :key="o.value" :label="o.value" :value="o.value" />
           </el-select>
-          <el-input v-model="query.batch" clearable placeholder="批次（可选）" style="width: 130px"
+          <el-select v-model="query.batch" clearable placeholder="批次（全部）" style="width: 130px">
+            <el-option v-for="o in filters.batches" :key="o.value" :label="o.value" :value="o.value" />
+          </el-select>
+          <el-select v-model="query.subjectRequirement" clearable placeholder="选科要求（全部）" style="width: 195px">
+            <el-option v-for="o in filters.subjectRequirements" :key="o.value" :label="o.value" :value="o.value" />
+          </el-select>
+          <el-input v-model="query.schoolName" clearable placeholder="院校全称（可选）" style="width: 180px"
                     @keyup.enter="onSearch" />
           <el-button type="primary" @click="onSearch">查询</el-button>
         </div>
       </div>
+      <el-alert v-if="query.examYear && filters.years.length && !filters.years.some(y => Number(y.value) === query.examYear)"
+                type="warning" :closable="false" show-icon :title="query.examYear + ' 年暂无招生计划，请切换参考年份。'" />
       <el-alert type="info" :closable="false" show-icon
                 title="数据说明：招生明细按“院校 × 专业组 × 批次 × 科类 × 招生类型 × 年份 × 考生省份”统计，招生人数为计划数。" />
     </el-card>
@@ -40,6 +48,7 @@
         <el-table-column prop="majorGroup" label="专业组" width="90" />
         <el-table-column prop="majorCode" label="专业代码" width="90" />
         <el-table-column prop="subjectRequirement" label="选科要求" min-width="160" />
+        <el-table-column prop="majorNote" label="专业说明" min-width="180" />
         <el-table-column prop="planCount" label="招生人数" width="90" />
         <el-table-column prop="durationYears" label="学制" width="70" />
         <el-table-column label="学费（元/年）" width="110">
@@ -48,79 +57,62 @@
         <el-table-column prop="category" label="科类" width="80" />
       </el-table>
       <div class="pager">
-        <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
-                       :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next, jumper"
-                       @current-change="load" @size-change="onSizeChange" />
+        <SearchPagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
+                       :page-sizes="[10, 20, 50, 100]"
+                       @current-change="load" @size-change="onSearch" />
       </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import SearchPagination from '../components/SearchPagination.vue'
+import { reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getMajorPlans } from '../api/data'
+import { getMajorPlans, getMajorFilters } from '../api/data'
+import { useScopedSearch } from '../composables/useScopedSearch'
 
 const route = useRoute()
 const router = useRouter()
-const majorName = String(route.query.name || '')
+const initial = route.query
+const majorName = String(initial.name || '')
+if (!majorName) router.replace('/majors')
+const query = reactive({
+  province: initial.province || '', examYear: Number(initial.examYear) || null,
+  category: initial.category || '', batch: initial.batch || '',
+  subjectRequirement: initial.subjectRequirement || '', schoolName: initial.schoolName || '',
+  page: 1, size: 20
+})
 
-const provinces = ['北京', '天津', '河北', '山西', '内蒙古', '辽宁', '吉林', '黑龙江', '上海', '江苏', '浙江',
-  '安徽', '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '广西', '海南', '重庆', '四川', '贵州',
-  '云南', '西藏', '陕西', '甘肃', '青海', '宁夏', '新疆']
-const categories = ['物理类', '历史类', '理科', '文科', '综合']
-const years = [2025, 2024, 2023, 2022]
-
-const query = reactive({ province: '广东', examYear: 2025, category: '物理类', batch: '', page: 1, size: 20 })
-const records = ref([])
-const total = ref(0)
-const loading = ref(false)
-
-async function load() {
-  if (!majorName) return
-  loading.value = true
-  try {
-    const data = await getMajorPlans({
-      majorName,
-      province: query.province || undefined,
-      examYear: query.examYear || undefined,
-      category: query.category || undefined,
-      batch: query.batch || undefined,
-      page: query.page,
-      size: query.size
-    })
-    records.value = data.records || []
-    total.value = data.total || 0
-  } finally {
-    loading.value = false
-  }
-}
-
-function onSearch() {
-  query.page = 1
-  load()
-}
-
-function onSizeChange() {
-  query.page = 1
-  load()
-}
+const { filters, records, total, loading, load, onSearch, onScopeChange } =
+  useScopedSearch(query, getMajorFilters, () => majorName ? getMajorPlans({
+    majorName,
+    province: query.province || undefined,
+    examYear: query.examYear || undefined,
+    category: query.category || undefined,
+    batch: query.batch || undefined,
+    subjectRequirement: query.subjectRequirement || undefined,
+    schoolName: query.schoolName || undefined,
+    page: query.page,
+    size: query.size
+  }) : {})
 
 function goUniversity(name) {
-  router.push({ path: '/universities', query: { keyword: name } })
+  router.push({ path: '/universities', query: {
+    keyword: name, examProvince: query.province, examYear: query.examYear, category: query.category
+  } })
 }
 
 function back() {
-  router.push({ path: '/majors' })
-}
-
-onMounted(() => {
-  if (!majorName) {
+  if (initial.from === 'majors') {
+    const { name, from, ...filters } = initial
+    router.replace({ path: '/majors', query: filters })
+  } else if (window.history.state?.back) {
+    router.back()
+  } else {
     router.replace('/majors')
-    return
   }
-  load()
-})
+}
 </script>
 
 <style scoped>

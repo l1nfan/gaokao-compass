@@ -64,13 +64,13 @@
         <div class="score-header">
           <span>历年录取数据</span>
           <div class="score-filters">
-            <el-select v-model="scoreQuery.province" placeholder="考生省份" style="width: 120px">
+            <el-select v-model="scoreQuery.province" @change="onScopeChange" placeholder="考生省份" style="width: 120px">
               <el-option v-for="p in provinces" :key="p" :label="p" :value="p" />
             </el-select>
-            <el-select v-model="scoreQuery.category" clearable placeholder="科类（全部）" style="width: 130px">
+            <el-select v-model="scoreQuery.category" @change="loadScores" clearable placeholder="科类（全部）" style="width: 130px">
               <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
             </el-select>
-            <el-select v-model="scoreQuery.examYear" clearable placeholder="年份（全部）" style="width: 120px">
+            <el-select v-model="scoreQuery.examYear" @change="onScopeChange" clearable placeholder="年份（全部）" style="width: 120px">
               <el-option v-for="y in years" :key="y" :label="y + ' 年'" :value="y" />
             </el-select>
             <el-button type="primary" @click="loadScores">查询</el-button>
@@ -117,7 +117,7 @@
             </el-table-column>
             <el-table-column label="专业名称" min-width="170">
               <template #default="{ row }">
-                <el-link type="primary" @click="goMajor(row.majorName)">{{ row.majorName }}</el-link>
+                <el-link type="primary" @click="goMajor(row)">{{ row.majorName }}</el-link>
               </template>
             </el-table-column>
             <el-table-column label="专业组" width="90">
@@ -143,6 +143,7 @@
 </template>
 
 <script setup>
+import { provinces, useExamScope, defaultYear } from '../composables/useExamScope'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getUniversityDetail, getUniversityMajorScores, getUniversityScores } from '../api/data'
@@ -152,19 +153,23 @@ const route = useRoute()
 const router = useRouter()
 const id = route.params.id
 
-const provinces = ['北京', '天津', '河北', '山西', '内蒙古', '辽宁', '吉林', '黑龙江', '上海', '江苏', '浙江',
-  '安徽', '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '广西', '海南', '重庆', '四川', '贵州',
-  '云南', '西藏', '陕西', '甘肃', '青海', '宁夏', '新疆']
-const categories = ['物理类', '历史类', '理科', '文科', '综合']
-const years = [2025, 2024, 2023, 2022]
-
 const loading = ref(false)
 const detail = ref({})
 const activeTab = ref('group')
 const schoolScores = ref([])
 const majorScores = ref([])
 const scoreLoading = ref(false)
-const scoreQuery = reactive({ province: '广东', category: '物理类', examYear: 2025 })
+const scoreQuery = reactive({
+  province: route.query.examProvince || '广东', category: route.query.category ?? '物理类',
+  examYear: Number(route.query.examYear) || defaultYear
+})
+const { categories, years, loadCoverage } = useExamScope(scoreQuery, false)
+let scoreSeq = 0
+
+function onScopeChange() {
+  if (!categories.value.includes(scoreQuery.category)) scoreQuery.category = ''
+  return loadScores()
+}
 
 const disciplineList = computed(() => {
   // 源数据中学科评估字段是“{"name":"0101 哲学","value":"A+"},{"name":...}”这样的
@@ -204,6 +209,9 @@ async function loadDetail() {
 }
 
 async function loadScores() {
+  const seq = ++scoreSeq
+  schoolScores.value = []
+  majorScores.value = []
   if (!scoreQuery.province) return
   scoreLoading.value = true
   try {
@@ -216,15 +224,19 @@ async function loadScores() {
       getUniversityScores(id, params),
       getUniversityMajorScores(id, params)
     ])
+    if (seq !== scoreSeq) return
     schoolScores.value = groups || []
     majorScores.value = majors || []
   } finally {
-    scoreLoading.value = false
+    if (seq === scoreSeq) scoreLoading.value = false
   }
 }
 
-function goMajor(name) {
-  router.push({ path: '/majors/detail', query: { name } })
+function goMajor(row) {
+  router.push({ path: '/majors/detail', query: {
+    ...scoreQuery, name: row.majorName, schoolName: detail.value.schoolName,
+    examYear: row.examYear, batch: row.batch, subjectRequirement: row.subjectRequirement
+  } })
 }
 
 function back() {
@@ -232,8 +244,8 @@ function back() {
 }
 
 onMounted(async () => {
-  await loadDetail()
-  await loadScores()
+  await Promise.all([loadDetail(), loadCoverage()])
+  await onScopeChange()
 })
 </script>
 

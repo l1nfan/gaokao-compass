@@ -5,7 +5,7 @@
         <el-row :gutter="16" class="stat-row">
           <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.coverage?.schools) }}</div><div class="stat-label">院校数</div></el-card></el-col>
           <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.tables?.university) }}</div><div class="stat-label">院校档案</div></el-card></el-col>
-          <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.tables?.enrollment_plan) }}</div><div class="stat-label">招生计划（已去重）</div></el-card></el-col>
+          <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.tables?.enrollment_plan) }}</div><div class="stat-label">招生计划记录</div></el-card></el-col>
           <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.tables?.major_admission_score) }}</div><div class="stat-label">专业录取记录</div></el-card></el-col>
           <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.tables?.score_ranking) }}</div><div class="stat-label">一分一段记录</div></el-card></el-col>
           <el-col :span="4"><el-card shadow="hover"><div class="stat-num">{{ formatNum(stats.tables?.sys_user) }}</div><div class="stat-label">注册用户</div></el-card></el-col>
@@ -14,28 +14,46 @@
         <el-card class="chart-card">
           <template #header>
             <div class="card-header">
-              <span>录取趋势可视化（ECharts）</span>
+              <span>历年录取与计划</span>
               <div class="toolbar">
-                <el-select v-model="trendQuery.province" style="width: 110px" @change="onProvinceChange">
-                  <el-option v-for="p in provinces" :key="p" :label="p" :value="p" />
+                <el-select v-model="trendQuery.province" style="width: 110px" @change="loadTrend(true)">
+                  <el-option v-for="p in trendProvinces" :key="p" :label="p" :value="p" />
                 </el-select>
-                <el-select v-model="trendQuery.category" style="width: 110px" @change="onCategoryChange">
+                <el-select v-model="trendQuery.category" style="width: 110px" @change="loadTrend()">
                   <el-option v-for="c in categoryOptions" :key="c" :label="c" :value="c" />
                 </el-select>
-                <el-button size="small" @click="loadTrend">刷新</el-button>
+                <el-button size="small" @click="loadTrend(true)">刷新</el-button>
               </div>
             </div>
           </template>
           <el-alert v-if="trend.historyMappingNote" type="warning" :closable="false" show-icon
                     :title="trend.historyMappingNote" class="mapping-note" />
-          <div ref="chartRef" class="chart"></div>
+          <div ref="chartRef" class="chart" v-loading="trendLoading"></div>
+          <el-empty v-if="!trendLoading && !trend.years?.length" description="当前范围暂无趋势数据" :image-size="56" />
+          <el-table v-else :data="trend.years" size="small" border class="mapping-note">
+            <el-table-column prop="examYear" label="年份" width="72" />
+            <el-table-column label="招生计划数" width="115">
+              <template #default="{ row }">{{ row.planStatus === 'PARTIAL' ? '部分覆盖' : row.planTotal == null ? '缺失' : formatNum(row.planTotal) }}</template>
+            </el-table-column>
+            <el-table-column label="专业录取覆盖" min-width="190">
+              <template #default="{ row }">{{ formatNum(row.schoolCount) }} 所院校 · {{ formatNum(row.recordCount) }} 条记录</template>
+            </el-table-column>
+            <el-table-column label="专业最低分均值" width="135">
+              <template #default="{ row }">{{ row.avgScore ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="专业录取数据说明" min-width="260">
+              <template #default="{ row }">
+                {{ row.recordCount === 0 ? '缺失' : coverageLabel(row.scoreStatus) }}{{ row.scoreNote ? ' · ' + row.scoreNote : '' }}
+              </template>
+            </el-table-column>
+          </el-table>
           <el-alert type="info" :closable="false" show-icon
-                    title="招生计划数（柱状，右轴）与平均录取分/本科批次控制线（折线，左轴）随年份变化。" />
+                    title="招生计划数（柱状，右轴）与专业最低分均值/本科批次控制线（折线，左轴）随年份变化。缺失数据留空，专业录取数据仅部分覆盖时不展示均值。" />
         </el-card>
 
         <el-card class="chart-card">
           <template #header>
-            <span>热门院校 TOP10（{{ trendQuery.province }} · {{ trendQuery.category }} · {{ trend.latestYear || '—' }} 年招生计划数）</span>
+            <span>招生计划数前十院校（{{ trendQuery.province }} · {{ trendQuery.category }} · {{ trend.latestYear || '—' }} 年招生计划数）</span>
           </template>
           <el-table :data="trend.topSchools || []" size="small" border>
             <el-table-column type="index" label="排名" width="70" />
@@ -48,7 +66,7 @@
       <el-tab-pane label="用户管理" name="users">
         <el-card>
           <div class="toolbar">
-            <el-input v-model="userQuery.keyword" placeholder="用户名/手机号/邮箱" clearable
+            <el-input v-model="userQuery.keyword" placeholder="用户名或邮箱" clearable
                       style="width: 220px" @keyup.enter="loadUsers" />
             <el-select v-model="userQuery.role" clearable placeholder="角色" style="width: 120px">
               <el-option label="考生" value="STUDENT" />
@@ -64,7 +82,7 @@
           </div>
           <el-table :data="users" v-loading="userLoading" border stripe>
             <el-table-column prop="id" label="ID" width="70" />
-            <el-table-column prop="username" label="用户名" min-width="130" />
+            <el-table-column prop="username" label="用户名" min-width="145" show-overflow-tooltip />
             <el-table-column prop="role" label="角色" width="100">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.role === 'ADMIN' ? 'warning' : row.role === 'PARENT' ? 'success' : 'primary'">
@@ -72,18 +90,17 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="phone" label="手机号" width="140" />
-            <el-table-column prop="email" label="邮箱" min-width="160" />
+            <el-table-column prop="email" label="邮箱" min-width="200" show-overflow-tooltip />
             <el-table-column label="状态" width="100">
               <template #default="{ row }">
-                <el-switch :model-value="row.status === 1" @change="(v) => onToggleUser(row, v)" />
+                <el-switch :disabled="row.id === auth.user?.id" :model-value="row.status === 1" @change="(v) => onToggleUser(row, v)" />
               </template>
             </el-table-column>
             <el-table-column prop="lastLoginTime" label="最后登录" width="180" />
             <el-table-column prop="createdAt" label="注册时间" width="180" />
             <el-table-column label="操作" width="130" fixed="right">
               <template #default="{ row }">
-                <el-button link type="warning" @click="onResetPassword(row)">重置密码</el-button>
+                <el-button link type="warning" :disabled="row.id === auth.user?.id" @click="onResetPassword(row)">重置密码</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -99,14 +116,21 @@
         <el-card>
           <div class="toolbar">
             <el-button type="primary" :loading="savingConfig" @click="onSaveConfigs">保存全部配置</el-button>
-            <el-button @click="loadConfigs">刷新</el-button>
+            <el-button :disabled="savingConfig" @click="loadConfigs">刷新</el-button>
             <span class="user-stats">概率模型权重、冲稳保阈值、推荐数量等系统参数。</span>
           </div>
-          <el-table :data="configs" border>
+          <el-table :data="configs" border v-loading="savingConfig">
             <el-table-column prop="configKey" label="配置项" width="260" />
             <el-table-column label="配置值" min-width="220">
               <template #default="{ row }">
-                <el-input v-model="row.configValue" size="small" />
+                <el-input v-if="row.configKey === 'system.notice'" v-model="row.configValue" size="small" maxlength="255" show-word-limit />
+                <el-select v-else-if="configChoices[row.configKey]" v-model="row.configValue" size="small">
+                  <el-option v-for="value in configChoices[row.configKey]" :key="value" :label="value" :value="value" />
+                </el-select>
+                <el-input-number v-else-if="configLimits[row.configKey]" :model-value="row.configValue === '' ? null : Number(row.configValue)"
+                                 v-bind="configLimits[row.configKey]" controls-position="right" size="small"
+                                 @update:model-value="v => row.configValue = v == null ? '' : String(v)" />
+                <span v-else>{{ row.configValue }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="description" label="说明" min-width="240" />
@@ -118,12 +142,12 @@
       <el-tab-pane label="数据导入" name="import">
         <el-card>
           <el-row :gutter="16" class="stat-row">
-            <el-col :span="8"><el-card shadow="hover"><div class="stat-num">{{ formatNum(importStatus.enrollmentPlan) }}</div><div class="stat-label">招生计划（去重后）</div></el-card></el-col>
+            <el-col :span="8"><el-card shadow="hover"><div class="stat-num">{{ formatNum(importStatus.enrollmentPlan) }}</div><div class="stat-label">招生计划记录</div></el-card></el-col>
             <el-col :span="8"><el-card shadow="hover"><div class="stat-num">{{ formatNum(importStatus.majorScore) }}</div><div class="stat-label">专业录取记录</div></el-card></el-col>
             <el-col :span="8"><el-card shadow="hover"><div class="stat-num">{{ formatNum(importStatus.scoreRanking) }}</div><div class="stat-label">一分一段记录</div></el-card></el-col>
           </el-row>
           <el-alert type="success" :closable="false" show-icon
-                    :title="`招生计划数据已去重：${formatNum(importStatus.enrollmentPlan)} 行（原始约 657 万行，去重率 50%）；聚合表刷新时间：${importStatus.majorStatsUpdatedAt || '—'}`" />
+                    :title="`数据版本 ${importStatus.dataVersion || '未标记'} · 去重标记 ${importStatus.dedupEnabled ? '开启' : '关闭'} · 专业统计更新时间 ${formatDateTime(importStatus.majorStatsUpdatedAt)}`" />
           <div class="import-actions">
             <el-button type="primary" :loading="refreshing" @click="onRefreshMajorStats">重建专业聚合表（major_stats）</el-button>
             <el-button @click="loadImportStatus">刷新状态</el-button>
@@ -138,18 +162,24 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { provinces } from '../composables/useExamScope'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import * as echarts from 'echarts'
+import { init, use } from 'echarts/core'
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import { formatDateTime } from '../utils/format'
+import { maxScoreFor } from '../utils/score'
+import { useAuthStore } from '../stores/auth'
 import {
   getConfigs, getDataStats, getImportStatus, getTrend, getTrendOptions, getUserStats, listUsers,
   refreshMajorStats, resetUserPassword, updateConfigs, updateUserStatus
 } from '../api/admin'
 
-const provinces = ['北京', '天津', '河北', '山西', '内蒙古', '辽宁', '吉林', '黑龙江', '上海', '江苏', '浙江',
-  '安徽', '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '广西', '海南', '重庆', '四川', '贵州',
-  '云南', '西藏', '陕西', '甘肃', '青海', '宁夏', '新疆']
-const categoryOptions = ref(['物理类', '历史类', '理科', '文科', '综合'])
+use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+const trendProvinces = ref(provinces)
+const categoryOptions = ref([])
 
 const activeTab = ref('overview')
 const chartRef = ref(null)
@@ -165,6 +195,24 @@ const users = ref([])
 const userTotal = ref(0)
 const userLoading = ref(false)
 const userQuery = reactive({ keyword: '', role: '', page: 1, size: 10 })
+const auth = useAuthStore()
+watch(() => auth.user?.username, name => {
+  if (name) loadUsers()
+})
+
+const configChoices = {
+  'model.aggregate.strategy': ['EASIEST', 'HARDEST', 'MEDIAN'],
+  'data.dedup.enabled': ['true', 'false']
+}
+const fraction = { min: 0, max: 1, step: 0.05 }
+const configLimits = {
+  'probability.weight.rank': fraction,
+  'probability.weight.line': fraction,
+  'probability.threshold.wen': fraction,
+  'probability.threshold.bao': fraction,
+  'recommend.limit.per.layer': { min: 1, max: 30, precision: 0 },
+  'recommend.cache.ttl.seconds': { min: 60, max: 3600, precision: 0 }
+}
 
 const configs = ref([])
 const savingConfig = ref(false)
@@ -185,54 +233,54 @@ async function loadStats() {
   stats.value = await getDataStats()
 }
 
-async function loadTrend() {
+let trendSeq = 0
+function coverageLabel(status) {
+  return ({ PARTIAL: '部分覆盖', COMPLETE: '完整覆盖', MISSING: '缺失' })[status] || '覆盖范围待核实'
+}
+
+async function loadTrend(reloadOptions = false) {
+  const seq = ++trendSeq
   trendLoading.value = true
+  trend.value = { years: [], topSchools: [] }
+  chart?.clear()
   try {
-    trend.value = await getTrend({ province: trendQuery.province, category: trendQuery.category })
+    if (reloadOptions === true) {
+      categoryOptions.value = []
+      const data = await getTrendOptions({ province: trendQuery.province })
+      if (seq !== trendSeq) return
+      if (data.provinces?.length) trendProvinces.value = data.provinces.map(p => p.value)
+      categoryOptions.value = (data.categories || []).map(c => c.value)
+      if (!categoryOptions.value.includes(trendQuery.category)) {
+        trendQuery.category = categoryOptions.value[0] || ''
+      }
+    }
+    if (!trendQuery.category) return
+    const result = await getTrend({ ...trendQuery })
+    if (seq !== trendSeq) return
+    trend.value = result
     await nextTick()
-    renderChart()
+    if (seq === trendSeq) renderChart()
   } finally {
-    trendLoading.value = false
+    if (seq === trendSeq) trendLoading.value = false
   }
-}
-
-/** 按省份加载实际存在的科类，避免选到该省没有数据的组合。 */
-async function loadTrendOptions() {
-  const data = await getTrendOptions({ province: trendQuery.province })
-  const list = (data.categories || []).map((c) => c.value)
-  if (list.length) {
-    categoryOptions.value = list
-  }
-  if (!categoryOptions.value.includes(trendQuery.category)) {
-    trendQuery.category = categoryOptions.value[0] || ''
-  }
-}
-
-async function onProvinceChange() {
-  await loadTrendOptions()
-  await loadTrend()
-}
-
-async function onCategoryChange() {
-  await loadTrend()
 }
 
 function renderChart() {
   if (!chartRef.value) return
   if (!chart) {
-    chart = echarts.init(chartRef.value)
+    chart = init(chartRef.value)
   }
   const years = (trend.value.years || []).map((y) => y.examYear + '年')
-  const planTotals = (trend.value.years || []).map((y) => Number(y.planTotal || 0))
+  const planTotals = (trend.value.years || []).map((y) => y.planTotal == null ? null : Number(y.planTotal))
   const avgScores = (trend.value.years || []).map((y) => (y.avgScore == null ? null : Number(y.avgScore)))
   const controlLines = (trend.value.years || []).map((y) => (y.controlLine == null ? null : Number(y.controlLine)))
   chart.setOption({
     tooltip: { trigger: 'axis' },
-    legend: { data: ['招生计划数', '平均录取分', '本科批次控制线'] },
+    legend: { data: ['招生计划数', '专业最低分均值', '本科批次控制线'] },
     grid: { left: 60, right: 80, top: 50, bottom: 40 },
     xAxis: { type: 'category', data: years },
     yAxis: [
-      { type: 'value', name: '分数', min: 0, max: 750 },
+      { type: 'value', name: '分数', min: 0, max: maxScoreFor(trendQuery.province) },
       { type: 'value', name: '招生计划数', splitLine: { show: false } }
     ],
     series: [
@@ -241,11 +289,11 @@ function renderChart() {
         itemStyle: { color: '#409eff', opacity: 0.65 }, barMaxWidth: 46
       },
       {
-        name: '平均录取分', type: 'line', yAxisIndex: 0, smooth: true, data: avgScores,
+        name: '专业最低分均值', type: 'line', yAxisIndex: 0, connectNulls: false, data: avgScores,
         itemStyle: { color: '#e6a23c' }, symbolSize: 8
       },
       {
-        name: '本科批次控制线', type: 'line', yAxisIndex: 0, smooth: true, data: controlLines,
+        name: '本科批次控制线', type: 'line', yAxisIndex: 0, connectNulls: false, data: controlLines,
         itemStyle: { color: '#f56c6c' }, symbolSize: 8, lineStyle: { type: 'dashed' }
       }
     ]
@@ -293,12 +341,12 @@ async function onToggleUser(row, enabled) {
 
 async function onResetPassword(row) {
   try {
-    await ElMessageBox.confirm(`确定重置用户「${row.username}」的密码吗？重置后会生成一次性临时密码。`, '重置密码', { type: 'warning' })
+    await ElMessageBox.confirm(`确定重置用户「${row.username}」的密码吗？重置后会结束现有会话并生成限时临时密码。`, '重置密码', { type: 'warning' })
   } catch (e) {
     return
   }
   const data = await resetUserPassword(row.id)
-  await ElMessageBox.alert(`用户 ${data.username} 的临时密码：${data.temporaryPassword}\n请提示用户登录后尽快修改。`, '密码已重置', {
+  await ElMessageBox.alert(`用户 ${data.username} 的临时密码为 ${data.temporaryPassword}，有效期至 ${formatDateTime(data.expiresAt)}。请私下交给本人，登录后须先修改密码。`, '密码已重置', {
     type: 'success'
   }).catch(() => {})
   ElMessage.success('密码已重置')
@@ -308,12 +356,33 @@ async function loadConfigs() {
   configs.value = await getConfigs()
 }
 
+function configError() {
+  const values = Object.fromEntries(configs.value.map(row => [row.configKey, row.configValue]))
+  for (const [key, raw] of Object.entries(values)) {
+    const limits = configLimits[key]
+    if (limits && (raw == null || raw === '' || !Number.isFinite(Number(raw)) || raw < limits.min || raw > limits.max
+      || (limits.precision === 0 && !Number.isInteger(Number(raw))))) {
+      return `${key} 应在 ${limits.min} 到 ${limits.max} 之间`
+    }
+    if (configChoices[key] && !configChoices[key].includes(raw)) return `请重新选择 ${key}`
+  }
+  if (Number(values['probability.weight.rank']) + Number(values['probability.weight.line']) <= 0) {
+    return '两项模型权重不能同时为零'
+  }
+  const wen = Number(values['probability.threshold.wen'])
+  if (wen <= 0 || wen >= Number(values['probability.threshold.bao'])) {
+    return '稳妥阈值必须大于 0 且小于保底阈值'
+  }
+}
+
 async function onSaveConfigs() {
+  if (savingConfig.value || !configs.value.length) return
+  const warning = configError()
+  if (warning) return ElMessage.warning(warning)
   savingConfig.value = true
   try {
-    await updateConfigs(configs.value.map((c) => ({ configKey: c.configKey, configValue: c.configValue })))
+    configs.value = await updateConfigs(configs.value.map((c) => ({ configKey: c.configKey, configValue: c.configValue, version: c.version })))
     ElMessage.success('配置已保存')
-    await loadConfigs()
   } finally {
     savingConfig.value = false
   }
@@ -328,7 +397,7 @@ async function onRefreshMajorStats() {
   try {
     const data = await refreshMajorStats()
     ElMessage.success(`聚合表已重建：${data.rows} 个专业，耗时 ${data.elapsedMs} ms`)
-    await loadImportStatus()
+    await Promise.all([loadImportStatus(), loadStats()])
   } finally {
     refreshing.value = false
   }
@@ -340,21 +409,19 @@ function onResize() {
 
 onMounted(async () => {
   // 各模块并行加载，避免串行等待拖慢后台首屏
-  await Promise.all([
+  window.addEventListener('resize', onResize)
+  await Promise.allSettled([
     loadStats(),
     loadUserStats(),
     loadUsers(),
     loadConfigs(),
     loadImportStatus(),
-    (async () => {
-      await loadTrendOptions()
-      await loadTrend()
-    })()
+    loadTrend(true)
   ])
-  window.addEventListener('resize', onResize)
 })
 
 onBeforeUnmount(() => {
+  ++trendSeq
   window.removeEventListener('resize', onResize)
   if (chart) {
     chart.dispose()
@@ -379,6 +446,9 @@ onBeforeUnmount(() => {
 }
 .chart-card {
   margin-bottom: 16px;
+}
+.mapping-note {
+  margin-bottom: 12px;
 }
 .chart {
   width: 100%;

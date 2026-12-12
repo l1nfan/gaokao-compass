@@ -28,10 +28,10 @@
           </el-select>
         </el-form-item>
         <el-form-item label="分数区间">
-          <el-input-number v-model="query.minScore" :min="0" :max="750" :controls="false"
+          <el-input-number v-model="query.minScore" :min="0" :max="scoreLimit" :controls="false"
                            placeholder="最低分" style="width: 90px" />
           <span class="dash">~</span>
-          <el-input-number v-model="query.maxScore" :min="0" :max="750" :controls="false"
+          <el-input-number v-model="query.maxScore" :min="0" :max="scoreLimit" :controls="false"
                            placeholder="最高分" style="width: 90px" />
         </el-form-item>
         <el-form-item label="位次区间">
@@ -76,14 +76,14 @@
         <el-table-column prop="examYear" label="年份" width="64" />
         <el-table-column label="院校名称" min-width="150">
           <template #default="{ row }">
-            <el-link type="primary" @click="goUniversity(row.schoolName)">{{ row.schoolName }}</el-link>
+            <el-link type="primary" @click="goUniversity(row)">{{ row.schoolName }}</el-link>
             <el-tag v-if="row.is985" size="small" type="danger" class="mini-tag">985</el-tag>
             <el-tag v-if="row.is211" size="small" type="warning" class="mini-tag">211</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="专业名称" min-width="150">
           <template #default="{ row }">
-            <el-link type="primary" @click="goMajor(row.majorName)">{{ row.majorName }}</el-link>
+            <el-link type="primary" @click="goMajor(row)">{{ row.majorName }}</el-link>
           </template>
         </el-table-column>
         <el-table-column label="专业组" width="86">
@@ -121,26 +121,29 @@
         </el-table-column>
       </el-table>
       <div class="pager">
-        <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
-                       :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next, jumper"
-                       @current-change="load" @size-change="onSizeChange" />
+        <SearchPagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
+                       :page-sizes="[10, 20, 50, 100]"
+                       @current-change="load" @size-change="onSearch" />
       </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { defaultYear } from '../composables/useExamScope'
+import SearchPagination from '../components/SearchPagination.vue'
+import { computed, reactive, ref } from 'vue'
+import { useScopedSearch } from '../composables/useScopedSearch'
 import { useRouter } from 'vue-router'
 import { getScoreFilters, getScorePage } from '../api/data'
 import { display } from '../utils/format'
+import { maxScoreFor } from '../utils/score'
 
 const router = useRouter()
 
-const filters = reactive({ provinces: [], years: [], categories: [], batches: [] })
 const query = reactive({
   province: '广东',
-  examYear: 2025,
+  examYear: defaultYear,
   category: '物理类',
   batch: '',
   minScore: null,
@@ -153,94 +156,50 @@ const query = reactive({
   page: 1,
   size: 20
 })
+const scoreLimit = computed(() => query.province ? maxScoreFor(query.province) : 900)
 const only985 = ref(false)
 const only211 = ref(false)
-const records = ref([])
-const total = ref(0)
-const loading = ref(false)
 
-async function load() {
-  loading.value = true
-  try {
-    const data = await getScorePage({
-      province: query.province || undefined,
-      examYear: query.examYear || undefined,
-      category: query.category || undefined,
-      batch: query.batch || undefined,
-      minScore: query.minScore ?? undefined,
-      maxScore: query.maxScore ?? undefined,
-      minRank: query.minRank ?? undefined,
-      maxRank: query.maxRank ?? undefined,
-      schoolKeyword: query.schoolKeyword || undefined,
-      majorKeyword: query.majorKeyword || undefined,
-      is985: only985.value ? 1 : undefined,
-      is211: only211.value ? 1 : undefined,
-      sortBy: query.sortBy,
-      page: query.page,
-      size: query.size
-    })
-    records.value = data.records || []
-    total.value = data.total || 0
-  } finally {
-    loading.value = false
-  }
-}
-
-async function loadFilters() {
-  const data = await getScoreFilters({
+const { filters, records, total, loading, load, onSearch, onScopeChange } =
+  useScopedSearch(query, getScoreFilters, () => getScorePage({
     province: query.province || undefined,
-    examYear: query.examYear || undefined
-  })
-  Object.assign(filters, {
-    provinces: data.provinces || [],
-    years: data.years || [],
-    categories: data.categories || [],
-    batches: data.batches || []
-  })
-  if (query.category && !filters.categories.some((o) => o.value === query.category)) query.category = ''
-  if (query.batch && !filters.batches.some((o) => o.value === query.batch)) query.batch = ''
-}
-
-function onScopeChange() {
-  query.page = 1
-  loadFilters().catch(() => {})
-  load()
-}
-
-function onSearch() {
-  query.page = 1
-  load()
-}
+    examYear: query.examYear || undefined,
+    category: query.category || undefined,
+    batch: query.batch || undefined,
+    minScore: query.minScore ?? undefined,
+    maxScore: query.maxScore ?? undefined,
+    minRank: query.minRank ?? undefined,
+    maxRank: query.maxRank ?? undefined,
+    schoolKeyword: query.schoolKeyword || undefined,
+    majorKeyword: query.majorKeyword || undefined,
+    is985: only985.value ? 1 : undefined,
+    is211: only211.value ? 1 : undefined,
+    sortBy: query.sortBy,
+    page: query.page,
+    size: query.size
+  }))
 
 function onReset() {
   Object.assign(query, {
-    province: '广东', examYear: 2025, category: '物理类', batch: '',
+    province: '广东', examYear: defaultYear, category: '物理类', batch: '',
     minScore: null, maxScore: null, minRank: null, maxRank: null,
     schoolKeyword: '', majorKeyword: '', sortBy: 'scoreDesc', page: 1, size: 20
   })
   only985.value = false
   only211.value = false
-  loadFilters().catch(() => {})
-  load()
+  return onScopeChange()
 }
 
-function onSizeChange() {
-  query.page = 1
-  load()
+function goUniversity(row) {
+  router.push({ path: '/universities', query: { keyword: row.schoolName,
+    examProvince: row.province || query.province, category: row.category || query.category, examYear: row.examYear } })
 }
 
-function goUniversity(name) {
-  router.push({ path: '/universities', query: { keyword: name } })
+function goMajor(row) {
+  router.push({ path: '/majors/detail', query: { name: row.majorName, schoolName: row.schoolName,
+    province: row.province || query.province, category: row.category || query.category,
+    examYear: row.examYear, batch: row.batch, subjectRequirement: row.subjectRequirement } })
 }
-
-function goMajor(name) {
-  router.push({ path: '/majors/detail', query: { name } })
-}
-
-onMounted(async () => {
-  // 筛选选项与列表并行加载：列表不被筛选器查询阻塞
-  await Promise.all([loadFilters().catch(() => {}), load()])
-})
 </script>
 
 <style scoped>

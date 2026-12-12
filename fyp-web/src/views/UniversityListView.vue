@@ -80,8 +80,8 @@
         </el-table-column>
       </el-table>
       <div class="pager">
-        <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
-                       :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next, jumper"
+        <SearchPagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
+                       :page-sizes="[10, 20, 50, 100]"
                        @current-change="load" @size-change="onSizeChange" />
       </div>
     </el-card>
@@ -89,6 +89,7 @@
 </template>
 
 <script setup>
+import SearchPagination from '../components/SearchPagination.vue'
 import { reactive, ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getUniversityFilters, getUniversityPage } from '../api/data'
@@ -174,7 +175,8 @@ function onSizeChange() {
 }
 
 function goDetail(row) {
-  router.push(`/universities/${row.id}`)
+  const { examProvince, category, examYear } = route.query
+  router.push({ path: `/universities/${row.id}`, query: { examProvince, category, examYear } })
 }
 
 onMounted(async () => {

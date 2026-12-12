@@ -1,6 +1,6 @@
 <template>
-  <el-row :gutter="16">
-    <el-col :span="10">
+  <el-row :gutter="16" style="row-gap: 16px">
+    <el-col :xs="24" :sm="10">
       <el-card>
         <template #header>绑定考生</template>
         <el-form :model="bindForm" label-width="80px">
@@ -21,11 +21,11 @@
       </el-card>
     </el-col>
 
-    <el-col :span="14">
+    <el-col :xs="24" :sm="14">
       <el-card>
         <template #header>已绑定的考生（只读）</template>
         <el-table :data="students" border empty-text="尚未绑定考生">
-          <el-table-column prop="username" label="账号" width="120" />
+          <el-table-column prop="username" label="用户名" min-width="145" show-overflow-tooltip />
           <el-table-column prop="relation" label="关系" width="80" />
           <el-table-column label="姓名" width="100">
             <template #default="{ row }">{{ row.profile?.realName || '未填写' }}</template>

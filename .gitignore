@@ -21,6 +21,8 @@ node_modules/
 dist/
 **/dist/
 .vite/
+/fyp-web/test-results/
+/fyp-web/playwright-report/
 *.tsbuildinfo
 
 # ===== 运行时日志 =====

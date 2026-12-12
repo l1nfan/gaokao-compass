@@ -5,7 +5,7 @@
         <div class="title">高考志愿辅助填报系统 · 服务自检</div>
       </template>
 
-      <p class="tip">骨架阶段：点击按钮验证前端 → 网关 → 各微服务的连通性。</p>
+      <p class="tip">通过网关检测各服务的连通性。</p>
 
       <el-space wrap>
         <el-button type="primary" :loading="loading" @click="checkAll">检测全部服务</el-button>
@@ -34,6 +34,7 @@ const results = ref([])
 const services = [
   { key: 'user', name: 'user-service', url: '/user/ping' },
   { key: 'data', name: 'data-service', url: '/data/ping' },
+  { key: 'analysis', name: 'analysis-service', url: '/analysis/ping' },
   { key: 'recommend', name: 'recommend-service', url: '/recommend/ping' }
 ]
 
