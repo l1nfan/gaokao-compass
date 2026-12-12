@@ -1,6 +1,7 @@
-// 浏览器端“找回密码”流程验证：登录页 → 找回密码页签 → 手机号获取验证码 → 重置密码 → 新密码登录校验
+// 浏览器端验证本机模拟邮箱注册、找回密码、邮箱回填和新旧密码登录。
 // 用法：node scripts/ui_password_reset.mjs
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -10,7 +11,7 @@ const API = 'http://127.0.0.1:8080'
 const DEBUG_PORT = 9224
 const OUT_DIR = path.resolve('.workbuddy/tmp/ui')
 const PROFILE = (process.env.TEMP || '.') + '\\dsh-edge-reset-profile'
-const PHONE = '18128335244'
+const EMAIL = `test-${randomUUID().replaceAll('-', '')}@example.invalid`
 const OLD_PASSWORD = 'Api123456'
 const NEW_PASSWORD = 'Ui123456'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -107,26 +108,53 @@ async function clickButton(cdp, text) {
   })()`)
 }
 
+async function waitUntil(check, message) {
+  for (let i = 0; i < 60; i++) {
+    if (await check()) return
+    await sleep(150)
+  }
+  throw new Error(message)
+}
+
+async function requestMockCode(cdp) {
+  if (await readInput(cdp, '邮箱') !== EMAIL) throw new Error('只能向临时测试邮箱请求验证码')
+  if (!await clickButton(cdp, '获取验证码')) throw new Error('未找到获取验证码按钮')
+  await waitUntil(async () => /^\d{6}$/.test(await readInput(cdp, '6 位数字')),
+    '模拟验证码未自动填入，请检查本机用户服务配置')
+}
+
+async function waitForLogin(cdp) {
+  await waitUntil(async () => await readInput(cdp, '请输入密码') === ''
+    && await readInput(cdp, '请输入邮箱') === EMAIL, '未切回登录页或邮箱未回填')
+}
+
 async function main() {
+  const env = process.env
+  if (env.SPRING_PROFILES_ACTIVE !== 'local' || env.CAPTCHA_MOCK?.toLowerCase() !== 'true'
+      || env.MAIL_ENABLED?.toLowerCase() !== 'false') {
+    throw new Error('请在本机测试进程和用户服务设置 SPRING_PROFILES_ACTIVE=local、CAPTCHA_MOCK=true、MAIL_ENABLED=false')
+  }
   fs.mkdirSync(OUT_DIR, { recursive: true })
-  // 先把账号密码重置为已知的 OLD_PASSWORD，保证脚本可重复执行
-  const cap = await fetchJson(`${API}/api/user/auth/captcha?${new URLSearchParams({ account: PHONE })}`, { method: 'POST' })
-  if (cap.code !== 0) throw new Error('预置验证码失败: ' + cap.message)
-  const preReset = await fetchJson(`${API}/api/user/auth/reset-password`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ account: PHONE, code: cap.data.code, newPassword: OLD_PASSWORD })
-  })
-  if (preReset.code !== 0) throw new Error('预置密码失败: ' + preReset.message)
 
   const edge = spawn(EDGE, [
     '--headless=new', '--disable-gpu', '--hide-scrollbars',
     `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${PROFILE}`,
     '--no-first-run', '--no-default-browser-check', 'about:blank'
   ], { stdio: 'ignore' })
-  await waitPort()
-  const target = await fetchJson(`http://127.0.0.1:${DEBUG_PORT}/json/new?${encodeURIComponent('about:blank')}`, { method: 'PUT' })
-  const cdp = new Cdp(target.webSocketDebuggerUrl)
-  await cdp.open()
+  let cdp
+  try {
+    await waitPort()
+    const target = await fetchJson(`http://127.0.0.1:${DEBUG_PORT}/json/new?${encodeURIComponent('about:blank')}`, { method: 'PUT' })
+    cdp = new Cdp(target.webSocketDebuggerUrl)
+    await cdp.open()
+    await checkPasswordReset(cdp)
+  } finally {
+    cdp?.ws.close()
+    edge.kill()
+  }
+}
+
+async function checkPasswordReset(cdp) {
   await cdp.send('Page.enable')
   await cdp.send('Runtime.enable')
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
@@ -141,13 +169,18 @@ async function main() {
     return true
   })()`)
   await sleep(600)
-  await typeInto(cdp, '3-20 位字母', 'uicheck' + Date.now().toString().slice(-6))
-  await typeInto(cdp, '6-32 位', 'Abc123456')
+  await typeInto(cdp, '请输入邮箱', EMAIL)
+  await typeInto(cdp, '6-32 位', OLD_PASSWORD)
   await typeInto(cdp, '请再次输入密码', 'Abc654321')
   await clickButton(cdp, '注册')
   await sleep(900)
   const registerMismatchMessage = await evalJs(cdp, 'document.querySelector(".el-message")?.innerText || ""')
   const registerMismatchBlocked = registerMismatchMessage.includes('两次输入的密码不一致')
+
+  await typeInto(cdp, '请再次输入密码', OLD_PASSWORD)
+  await requestMockCode(cdp)
+  await clickButton(cdp, '注册')
+  await waitForLogin(cdp)
 
   // 切到“找回密码”页签
   const tabClicked = await evalJs(cdp, `(() => {
@@ -158,14 +191,12 @@ async function main() {
   })()`)
   await sleep(800)
 
-  await typeInto(cdp, '手机号或邮箱', PHONE)
-  const captchaClicked = await clickButton(cdp, '获取验证码')
-  await sleep(1800)
-  const captchaFilled = await readInput(cdp, '6 位数字')
+  await typeInto(cdp, '请输入注册邮箱', EMAIL)
+  await requestMockCode(cdp)
   await typeInto(cdp, '6-32 位', NEW_PASSWORD)
   await typeInto(cdp, '请再次输入新密码', NEW_PASSWORD)
   const resetClicked = await clickButton(cdp, '重置密码')
-  await sleep(2200)
+  await waitForLogin(cdp)
   const bodyText = await evalJs(cdp, 'document.body.innerText')
 
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
@@ -174,31 +205,26 @@ async function main() {
 
   const oldLogin = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'stu18128335244', password: OLD_PASSWORD })
+    body: JSON.stringify({ email: EMAIL, password: OLD_PASSWORD })
   })
   const newLogin = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'stu18128335244', password: NEW_PASSWORD })
+    body: JSON.stringify({ email: EMAIL, password: NEW_PASSWORD })
   })
 
-  try { cdp.ws.close() } catch (e) {}
-  try { edge.kill() } catch (e) {}
-
   const result = {
+    email: EMAIL,
     registerMismatchBlocked,
     registerMismatchMessage,
     tabClicked,
-    captchaClicked,
-    captchaAutoFilled: !!captchaFilled,
-    captchaLength: captchaFilled ? captchaFilled.length : 0,
     resetClicked,
-    uiSuccessText: bodyText.includes('密码已重置') || bodyText.includes('找回密码'),
+    uiSuccessText: bodyText.includes('密码已重置'),
     oldPasswordLoginCode: oldLogin.code,
     newPasswordLoginCode: newLogin.code,
     screenshot
   }
   console.log(JSON.stringify(result, null, 2))
-  if (!registerMismatchBlocked || !tabClicked || !captchaClicked || !result.captchaAutoFilled
+  if (!registerMismatchBlocked || !tabClicked
       || !resetClicked || oldLogin.code === 0 || newLogin.code !== 0 || !result.uiSuccessText) {
     process.exitCode = 1
   }

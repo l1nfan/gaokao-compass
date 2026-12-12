@@ -10,6 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from demo_auth import ADMIN, PARENT, STUDENT, local_mock_enabled, temporary_email
+
 BASE = "http://127.0.0.1:8080"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 findings = []
@@ -68,15 +70,15 @@ def data_of(r):
     return {}
 
 
-def login(u, p):
-    r = call("POST", "/api/user/auth/login", body={"username": u, "password": p})
+def login(credentials):
+    r = call("POST", "/api/user/auth/login", body=credentials)
     return r["body"]["data"]["token"] if ok(r) else None
 
 
 print("=" * 20, "登录", "=" * 20)
-stu = login("stu001", "654321")
-par = login("par001", "123456")
-admin = login("admin", "admin123")
+stu = login(STUDENT)
+par = login(PARENT)
+admin = login(ADMIN)
 print("student/parent/admin token:", bool(stu), bool(par), bool(admin))
 
 print("\n" + "=" * 20, "A. 鉴权与错误语义", "=" * 20)
@@ -84,19 +86,21 @@ r = call("GET", "/api/data/university/page?page=1&size=1")
 record("A", "未登录访问数据接口", r)
 r = call("GET", "/api/data/university/page?page=1&size=1", stu)
 record("A", "正常访问数据接口", r)
-r = call("GET", "/api/user/auth/captcha?account=18128335244", stu)  # GET 而非 POST
-record("A", "captcha 用 GET（方法错误）", r)
-r = call("POST", "/api/user/auth/captcha?account=19999999999")
-record("A", "未注册手机号获取验证码", r)
+r = call("GET", "/api/user/auth/email-code", stu)
+record("A", "email-code 用 GET（方法错误）", r)
+unknown_email = temporary_email()
+if local_mock_enabled():
+    r = call("POST", "/api/user/auth/email-code", body={"email": unknown_email, "scene": "RESET"})
+    record("A", "未注册邮箱获取找回验证码", r)
 r = call("POST", "/api/user/auth/reset-password",
-         body={"account": "18128335244", "code": "000000", "newPassword": "xxxxxx"})
+         body={"email": unknown_email, "code": "000000", "newPassword": "xxxxxx"})
 record("A", "错误验证码重置密码", r)
-r = call("POST", "/api/user/auth/register", body={"username": "a", "password": "123"})
+r = call("POST", "/api/user/auth/register", body={"email": unknown_email, "password": "123", "code": "000000"})
 record("A", "注册参数过短（校验错误语义）", r)
-r = call("POST", "/api/user/auth/register", body={"username": "stu001", "password": "123456"})
-record("A", "重复用户名注册", r)
+r = call("POST", "/api/user/auth/register", body={"email": STUDENT["email"], "password": "123456", "code": "000000"})
+record("A", "已注册邮箱使用错误验证码重复注册", r)
 # 登出后 token 是否失效（登出只影响该 token，不修改业务数据）
-r2 = call("POST", "/api/user/auth/login", body={"username": "stu001", "password": "654321"})
+r2 = call("POST", "/api/user/auth/login", body=STUDENT)
 tmp = r2["body"]["data"]["token"]
 call("POST", "/api/user/auth/logout", tmp)
 r = call("GET", "/api/user/auth/me", tmp)

@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { STUDENT } from './demo_auth.mjs'
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
@@ -246,7 +247,7 @@ async function main() {
   // 7. 登录后回跳受限页面 + 登录后首页
   const login = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'stu001', password: '654321' })
+    body: JSON.stringify(STUDENT)
   })
   if (login.code === 0) {
     await evalJs(cdp, `localStorage.setItem('token', ${JSON.stringify(login.data.token)}); localStorage.setItem('user', ${JSON.stringify(JSON.stringify(login.data.user))}); 'ok'`)

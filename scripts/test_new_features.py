@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
 """新功能验收：家庭偏好问卷、方案分享码/复制/重命名、修改密码、公告。
 
-使用临时考生账号，测试结束后清理临时账号数据。
+本机模拟邮箱注册临时考生，测试结束后输出账号信息供清理。
 """
 import json
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+from demo_auth import register_student, temporary_email
+
 BASE = "http://127.0.0.1:8080"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 fails = []
-suffix = str(int(time.time()))[-5:]
-username = "feat" + suffix
+email = temporary_email()
 password = "abc12345"
 new_password = "xyz98765"
 
@@ -41,10 +41,12 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
-r = call("POST", "/api/user/auth/register",
-         body={"username": username, "password": password, "role": "STUDENT"})
+r = register_student(call, email, password)
 check("注册临时考生", r.get("code") == 0, r.get("message"))
-r = call("POST", "/api/user/auth/login", body={"username": username, "password": password})
+if fails:
+    raise SystemExit(1)
+username = r["data"]["username"]
+r = call("POST", "/api/user/auth/login", body={"email": email, "password": password})
 token = r["data"]["token"] if r.get("code") == 0 else None
 check("临时考生登录", bool(token), r.get("message"))
 
@@ -94,7 +96,9 @@ r = call("GET", f"/api/recommend/share/{share_code}")  # 不带 token，公开�
 shared = r.get("data") or {}
 check("未登录可凭分享码查看", r.get("code") == 0 and shared.get("name") == "功能测试方案"
       and shared.get("readOnly") is True and len(shared.get("items") or []) == 1, r.get("message"))
-check("分享内容不含用户隐私字段", "userId" not in json.dumps(shared) and "phone" not in json.dumps(shared))
+shared_json = json.dumps(shared, ensure_ascii=False)
+check("分享内容不含用户隐私字段",
+      all(value not in shared_json for value in ('"userId"', '"email"', '"username"', email, username)))
 r = call("POST", f"/api/recommend/plan/{plan_id}/duplicate", token)
 copy_id = (r.get("data") or {}).get("id")
 check("复制方案", r.get("code") == 0 and copy_id and copy_id != plan_id,
@@ -114,9 +118,9 @@ print("\n=== 5. 修改密码 ===")
 r = call("POST", "/api/user/auth/change-password", token,
          {"oldPassword": password, "newPassword": new_password})
 check("修改密码成功", r.get("code") == 0, r.get("message"))
-r = call("POST", "/api/user/auth/login", body={"username": username, "password": password})
+r = call("POST", "/api/user/auth/login", body={"email": email, "password": password})
 check("旧密码失效", r.get("code") != 0, r.get("message"))
-r = call("POST", "/api/user/auth/login", body={"username": username, "password": new_password})
+r = call("POST", "/api/user/auth/login", body={"email": email, "password": new_password})
 new_token = r["data"]["token"] if r.get("code") == 0 else None
 check("新密码可登录", bool(new_token), r.get("message"))
 r = call("POST", "/api/user/auth/change-password", new_token,
@@ -128,3 +132,5 @@ check("原密码错误时拒绝", r.get("code") != 0, r.get("message"))
 
 print("\n" + ("全部通过" if not fails else "失败项: " + ", ".join(fails)))
 print("TEMP_USER=" + username)
+print("TEMP_EMAIL=" + email)
+raise SystemExit(bool(fails))

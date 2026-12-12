@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """任务4：院校/专业查询接口验证脚本。"""
 import json
+import os
 import time
 import urllib.parse
 import urllib.request
 
-BASE = "http://127.0.0.1:8080"
+from demo_auth import ADMIN, STUDENT
+
+BASE = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -37,9 +40,9 @@ def check(name, cond, detail=""):
 
 
 print("=== 登录 ===")
-r = call("POST", "/api/user/auth/login", body={"username": "stu001", "password": "654321"})
+r = call("POST", "/api/user/auth/login", body=STUDENT)
 if r.get("code") != 0:
-    r = call("POST", "/api/user/auth/login", body={"username": "admin", "password": "admin123"})
+    r = call("POST", "/api/user/auth/login", body=ADMIN)
 token = r["data"]["token"]
 print("  token 长度", len(token))
 
@@ -172,6 +175,22 @@ for x in all_rows:
         dup += 1
     biz_keys.add(key)
 check("专业明细无完全重复行", dup == 0, f"重复={dup}, 行数={len(all_rows)}")
+check("明细跨页主键稳定", len({x["id"] for x in all_rows}) == total)
+if all_rows:
+    subject = next(row["subjectRequirement"] for row in all_rows if row.get("subjectRequirement"))
+    scoped = call("GET", "/api/data/major/plans" + q(
+        majorName="计算机科学与技术", province="广东", examYear=2025, category="物理类",
+        subjectRequirement=subject), token)
+    data = scoped.get("data") or {}
+    check("专业详情选科条件同步到列表与总数",
+          data.get("total") == sum(x["subjectRequirement"] == subject for x in all_rows)
+          and all(x["subjectRequirement"] == subject for x in data["records"]))
+    school = all_rows[0]["schoolName"]
+    scoped = call("GET", "/api/data/major/plans" + q(
+        schoolName=school, majorKeyword="计算机", province="广东", examYear=2025, category="物理类"), token)
+    records = (scoped.get("data") or {}).get("records", [])
+    check("按院校与专业关键字联想当年计划",
+          records and all(x["schoolName"] == school and "计算机" in x["majorName"] for x in records))
 
 print("\n=== 鉴权 ===")
 r = call("GET", "/api/data/university/page?page=1&size=1")
@@ -179,3 +198,4 @@ check("未登录可只读院校（游客模式）", r["code"] == 0 and len(r["da
       f"code={r['code']}")
 
 print("\n" + ("全部通过" if not fails else "失败项: " + ", ".join(fails)))
+raise SystemExit(bool(fails))

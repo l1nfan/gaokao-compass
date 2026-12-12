@@ -9,6 +9,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from demo_auth import ADMIN, PARENT, STUDENT
+
 BASE = "http://127.0.0.1:8080"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 fails = []
@@ -59,14 +61,14 @@ def data(r):
     return body.get("data") if isinstance(body, dict) else None
 
 
-def login(u, p):
-    r = call("POST", "/api/user/auth/login", body={"username": u, "password": p})
+def login(credentials):
+    r = call("POST", "/api/user/auth/login", body=credentials)
     return data(r)["token"] if code(r) == 0 else None
 
 
-stu = login("stu001", "654321")
-par = login("par001", "123456")
-admin = login("admin", "admin123")
+stu = login(STUDENT)
+par = login(PARENT)
+admin = login(ADMIN)
 print("token:", bool(stu), bool(par), bool(admin))
 
 print("\n=== A. 服务直连鉴权加固 ===")
@@ -113,9 +115,9 @@ r = call("GET", "/api/data/university/1/scores", stu)
 check("缺少参数返回友好 400", code(r) == 400 and "缺少必要参数" in message(r), f"code={code(r)} msg={message(r)[:80]}")
 r = call("GET", "/api/data/university/abc", stu)
 check("参数类型错误返回友好 400", code(r) == 400 and "参数格式错误" in message(r), f"code={code(r)} msg={message(r)[:80]}")
-r = call("GET", "/api/user/auth/captcha?account=18128335244")
+r = call("GET", "/api/user/auth/email-code")
 check("错误请求方法返回 405 提示", code(r) == 405, f"code={code(r)} msg={message(r)[:80]}")
-r = call("POST", "/api/user/auth/register", body={"username": "a", "password": "123"})
+r = call("POST", "/api/user/auth/register", body={"email": "invalid", "password": "123", "code": "000000"})
 check("参数校验错误提示友好且不泄露类名", code(r) == 400 and "参数校验失败" in message(r)
       and "MethodArgumentNotValid" not in message(r), f"code={code(r)} msg={message(r)[:100]}")
 for secret in ("SQLSyntaxErrorException", "com.linfan", "RuntimeException"):

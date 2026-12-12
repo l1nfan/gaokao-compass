@@ -8,6 +8,8 @@ import json
 import urllib.error
 import urllib.request
 
+from demo_auth import STUDENT
+
 BASE = "http://127.0.0.1:8080"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 fails = []
@@ -37,8 +39,8 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
-def login(username, password):
-    status, body = call("POST", "/api/user/auth/login", body={"username": username, "password": password})
+def login(credentials):
+    status, body = call("POST", "/api/user/auth/login", body=credentials)
     return body["data"]["token"] if status == 200 and body.get("code") == 0 else None
 
 
@@ -86,7 +88,7 @@ status, body = call("POST", "/api/data/university/page")
 check("POST 公共路径未登录被拒绝", status == 401, status)
 
 print("\n=== 4. 登录用户访问公共接口 ===")
-stu = login("stu001", "654321")
+stu = login(STUDENT)
 status, body = call("GET", "/api/data/university/page?page=1&size=2", stu)
 check("登录用户仍可查询院校", status == 200 and body.get("code") == 0
       and len((body.get("data") or {}).get("records") or []) == 2, f"{status} {body.get('message')}")

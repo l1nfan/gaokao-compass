@@ -57,7 +57,7 @@
             <collectionProp name="Arguments.arguments">
               <elementProp name="" elementType="HTTPArgument">
                 <boolProp name="HTTPArgument.always_encode">false</boolProp>
-                <stringProp name="Argument.value">{"username":"stu001","password":"654321"}</stringProp>
+                <stringProp name="Argument.value">{"email":"${__P(studentEmail,stu001@example.com)}","password":"${__P(studentPassword,654321)}"}</stringProp>
                 <stringProp name="Argument.metadata">=</stringProp>
               </elementProp>
             </collectionProp>

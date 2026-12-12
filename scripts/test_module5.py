@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """任务5：录取数据检索 + 一分一段/位次换算接口验证脚本。"""
 import json
+import os
 import urllib.parse
 import urllib.request
 
-BASE = "http://127.0.0.1:8080"
+from demo_auth import ADMIN, STUDENT
+
+BASE = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -36,9 +39,9 @@ def check(name, cond, detail=""):
 
 
 print("=== 登录 ===")
-r = call("POST", "/api/user/auth/login", body={"username": "stu001", "password": "654321"})
+r = call("POST", "/api/user/auth/login", body=STUDENT)
 if r.get("code") != 0:
-    r = call("POST", "/api/user/auth/login", body={"username": "admin", "password": "admin123"})
+    r = call("POST", "/api/user/auth/login", body=ADMIN)
 token = r["data"]["token"]
 print("  token 长度", len(token))
 
@@ -96,7 +99,8 @@ check("分页大小上限 100", r["code"] == 0 and len(r["data"]["records"]) <= 
 
 r = call("GET", "/api/data/score/filters" + q(province="广东", examYear=2025), token)
 check("录取检索筛选器", r["code"] == 0 and len(r["data"]["provinces"]) > 20
-      and len(r["data"]["years"]) == 4 and len(r["data"]["categories"]) > 0,
+      and {"2022", "2023", "2024", "2025"} <= {str(y["value"]) for y in r["data"]["years"]}
+      and len(r["data"]["categories"]) > 0,
       "省份=%d 年份=%d 科类=%d 批次=%d" % (len(r["data"]["provinces"]), len(r["data"]["years"]),
                                     len(r["data"]["categories"]), len(r["data"]["batches"])))
 
@@ -154,8 +158,15 @@ r = call("GET", "/api/data/ranking/score-to-rank" + q(province="广东", examYea
 check("非法分数应报错", r["code"] != 0, f"message={r.get('message')}")
 
 print("\n=== 鉴权 ===")
+r = call("GET", "/api/data/coverage" + q(province="广东", examYear=2025, category="物理类"))
+coverage = r.get("data") or []
+check("游客可按省年科类查询数据覆盖",
+      {x["dataset"] for x in coverage} >= {"plan", "ranking", "school_score", "major_score"}
+      and all(x["province"] == "广东" and x["examYear"] == 2025 and x["category"] == "物理类"
+              for x in coverage))
 r = call("GET", "/api/data/score/page?page=1&size=1")
 check("未登录可只读录取检索（游客模式）", r["code"] == 0 and len(r["data"]["records"]) == 1,
       f"code={r['code']}")
 
 print("\n" + ("全部通过" if not fails else "失败项: " + ", ".join(fails)))
+raise SystemExit(bool(fails))

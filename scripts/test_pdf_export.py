@@ -5,14 +5,16 @@ import os
 import urllib.error
 import urllib.request
 
+from demo_auth import OTHER_PARENT, PARENT, STUDENT
+
 BASE = "http://127.0.0.1:8080"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 fails = []
 
 
-def login(username, password):
+def login(credentials):
     req = urllib.request.Request(BASE + "/api/user/auth/login",
-                                 data=json.dumps({"username": username, "password": password}).encode(),
+                                 data=json.dumps(credentials).encode(),
                                  method="POST")
     req.add_header("Content-Type", "application/json")
     with opener.open(req, timeout=30) as resp:
@@ -36,8 +38,8 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
-stu = login("stu001", "654321")
-par = login("par001", "123456")
+stu = login(STUDENT)
+par = login(PARENT)
 
 print("=== 本人导出 ===")
 status, ctype, data = fetch_pdf("/api/recommend/plan/32/export/pdf", stu)
@@ -60,9 +62,9 @@ print("\n=== 权限 ===")
 status, _, _ = fetch_pdf("/api/recommend/plan/32/export/pdf", None)
 check("未登录不能导出", status == 401, status)
 try:
-    wrong = login("par002", "123456")
+    wrong = login(OTHER_PARENT)
     status, _, _ = fetch_pdf("/api/recommend/plan/student/2/32/export/pdf", wrong)
-    # par002 也可能绑定了 stu001，若绑定则允许；这里只要求不返回 500
+    # 第二个家长也可能绑定了该考生，若绑定则允许；这里只要求不返回 500
     check("其他家长导出未绑定/已绑定方案均正常响应", status in (200, 401, 403), status)
 except Exception as e:
     check("其他家长权限校验", False, str(e))

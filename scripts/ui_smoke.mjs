@@ -1,9 +1,10 @@
 // 前端页面冒烟测试：用 Edge headless + CDP 验证 4 个模块3/4 页面真实渲染。
 // 用法：node scripts/ui_smoke.mjs
-// 前置：前端 dev server (5173)、网关 (8080) 已启动；测试账号 stu001/654321。
+// 前置：前端 dev server (5173)、网关 (8080) 已启动；演示账号见 demo_auth.mjs。
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { ADMIN, STUDENT, PARENT } from './demo_auth.mjs'
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
@@ -83,7 +84,7 @@ async function main() {
   const login = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'stu001', password: '654321' })
+    body: JSON.stringify(STUDENT)
   })
   if (login.code !== 0) throw new Error('登录失败: ' + login.message)
   const token = login.data.token
@@ -91,7 +92,7 @@ async function main() {
   const adminLogin = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: 'admin123' })
+    body: JSON.stringify(ADMIN)
   })
   if (adminLogin.code !== 0) throw new Error('管理员登录失败: ' + adminLogin.message)
   const adminToken = adminLogin.data.token
@@ -99,7 +100,7 @@ async function main() {
   const parentLogin = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'par001', password: '123456' })
+    body: JSON.stringify(PARENT)
   })
   if (parentLogin.code !== 0) throw new Error('家长登录失败: ' + parentLogin.message)
   const parentToken = parentLogin.data.token

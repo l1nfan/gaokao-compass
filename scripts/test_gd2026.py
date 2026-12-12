@@ -6,25 +6,12 @@ import sys
 import urllib.error
 import urllib.request
 
-import pymysql
+from data_config import open_database
 
 sys.stdout.reconfigure(encoding="utf-8")
-BASE = "http://127.0.0.1:8080"
+BASE = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 fails = []
-
-
-def password():
-    value = os.environ.get("MYSQL_PASSWORD")
-    if value:
-        return value
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "fyp-server", ".env")
-    for line in open(path, encoding="utf-8-sig"):
-        line = line.strip()
-        if line.startswith("MYSQL_PASSWORD="):
-            return line.split("=", 1)[1].strip().strip('"').strip("'")
-    return ""
 
 
 def call(method, path, body=None):
@@ -49,8 +36,7 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
-conn = pymysql.connect(host="127.0.0.1", user="root", password=password(),
-                       database="gaokao", charset="utf8mb4")
+conn = open_database()
 cur = conn.cursor()
 
 print("=== 2026 一分一段/控制线 ===")
@@ -108,6 +94,15 @@ check("游客可用 2026 推荐", status == 200 and body.get("code") == 0
       and data.get("candidate", {}).get("examYear") == 2026
       and all((layers.get(k) or {}).get("count", 0) > 0 for k in ("chong", "wen", "bao")),
       f"{status} {body.get('code')} {body.get('message')}")
+if data.get("planCoverage") != "COMPLETE" and data.get("referenceOnly"):
+    check("缺少目标年计划时逐项标明仅供历史参考", all(
+        item.get("referenceOnly") is True for group in layers.values() for item in group["items"]))
+status, coverage = call("GET", "/api/data/coverage")
+gd = {(v["dataset"], v["category"]): v["status"] for v in coverage.get("data") or []
+      if v["province"] == "广东" and v["examYear"] == 2026}
+check("广东分段与专业录取分别记录覆盖状态", status == 200
+      and all(gd.get(("ranking", cat)) == "COMPLETE"
+              and gd.get(("major_score", cat)) in ("PARTIAL", "COMPLETE") for cat in ("物理类", "历史类")))
 print("   candidate:", data.get("candidate"), "pool:", data.get("candidatePool"))
 
 cur.execute("""SELECT COUNT(*), SUM(school_province='未知'), SUM(school_name LIKE '%\\n%')
@@ -122,7 +117,15 @@ cur.execute("SELECT COUNT(*) FROM major_admission_score WHERE province='广东' 
 major_count = cur.fetchone()[0]
 print("  major_admission_score 2026 行数:", major_count)
 check("已补深圳大学公开的 2026 专业级数据", major_count >= 145, major_count)
+status, body = call("GET", "/api/data/score/filters?province=%E5%B9%BF%E4%B8%9C&examYear=2026")
+filters = body.get("data") or {}
+cur.execute("SELECT category, COUNT(*) FROM major_admission_score WHERE province='广东' "
+            "AND exam_year=2026 GROUP BY category")
+check("2026 年份和科类筛选与录取明细一致", status == 200 and body.get("code") == 0
+      and "2026" in {str(y["value"]) for y in filters.get("years", [])}
+      and {c["value"]: c["count"] for c in filters.get("categories", [])} == dict(cur.fetchall()))
 
 cur.close()
 conn.close()
 print("\n" + ("全部通过" if not fails else "失败项: " + ", ".join(fails)))
+raise SystemExit(bool(fails))

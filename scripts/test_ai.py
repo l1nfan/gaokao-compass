@@ -4,7 +4,7 @@
 前置：
 1. recommend-service 已配置 DEEPSEEK_API_KEY 并重启；
 2. 网关 8080、服务 8081~8083 已启动；
-3. 演示账号 stu001/654321，演示方案 32。
+3. 演示考生账号见 demo_auth.py，演示方案 32。
 
 未配置 Key 时脚本会提示跳过，不影响原有测试套件。
 """
@@ -12,6 +12,8 @@ import json
 import sys
 import urllib.error
 import urllib.request
+
+from demo_auth import STUDENT
 
 sys.stdout.reconfigure(encoding="utf-8")
 BASE = "http://127.0.0.1:8080"
@@ -43,7 +45,7 @@ if not ai.get("enabled"):
     sys.exit(0)
 
 login_status, login = call("POST", "/api/user/auth/login",
-                           body={"username": "stu001", "password": "654321"})
+                           body=STUDENT)
 if login_status != 200 or login.get("code") != 0:
     print("FAIL login", login_status, login)
     sys.exit(1)

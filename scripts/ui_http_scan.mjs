@@ -1,6 +1,7 @@
 // 页面 HTTP 错误扫描：用 Edge headless + CDP 收集每个页面的 4xx/5xx 资源与加载失败请求。
 // 用法：node scripts/ui_http_scan.mjs
 import { spawn } from 'node:child_process'
+import { ADMIN, STUDENT } from './demo_auth.mjs'
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
@@ -62,11 +63,11 @@ async function waitPort() {
 async function main() {
   const stu = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'stu001', password: '654321' })
+    body: JSON.stringify(STUDENT)
   })
   const admin = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: 'admin123' })
+    body: JSON.stringify(ADMIN)
   })
   const edge = spawn(EDGE, [
     '--headless=new', '--disable-gpu', '--hide-scrollbars',

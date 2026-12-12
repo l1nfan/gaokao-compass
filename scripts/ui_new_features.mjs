@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { STUDENT, PARENT } from './demo_auth.mjs'
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
@@ -68,7 +69,7 @@ async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true })
   const login = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'stu001', password: '654321' })
+    body: JSON.stringify(STUDENT)
   })
   if (login.code !== 0) throw new Error('登录失败: ' + login.message)
   const token = login.data.token
@@ -226,7 +227,7 @@ async function main() {
   // 4. 家长进入智能推荐：自动读取绑定孩子档案并自动生成推荐（无需手动点）
   const parentLogin = await fetchJson(`${API}/api/user/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'par001', password: '123456' })
+    body: JSON.stringify(PARENT)
   })
   if (parentLogin.code === 0) {
     await evalJs(cdp, `localStorage.setItem('token', ${JSON.stringify(parentLogin.data.token)}); localStorage.setItem('user', ${JSON.stringify(JSON.stringify(parentLogin.data.user))}); 'ok'`)

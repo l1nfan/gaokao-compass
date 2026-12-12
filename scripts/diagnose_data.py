@@ -139,10 +139,10 @@ show("专业聚合表与源表专业数一致性",
      """SELECT (SELECT COUNT(*) FROM major_stats) stats_rows,
                (SELECT COUNT(DISTINCT major_name) FROM enrollment_plan) distinct_majors,
                (SELECT COALESCE(SUM(plan_total),0) FROM major_stats) plan_sum""")
-show("用户手机号重复/空值",
-     """SELECT COUNT(*) total, SUM(phone IS NULL OR phone='') phone_null,
-               COUNT(*) - COUNT(DISTINCT phone) dup_phone_rows
-        FROM sys_user WHERE phone IS NOT NULL AND phone <> ''""")
+show("用户登录邮箱重复/空值",
+     """SELECT COUNT(*) total, COUNT(*) - COUNT(login_email) email_null,
+               COUNT(login_email) - COUNT(DISTINCT login_email) dup_email_rows
+        FROM (SELECT NULLIF(LOWER(TRIM(email)), '') login_email FROM sys_user) users_by_email""")
 show("用户角色分布", """SELECT role, COUNT(*) FROM sys_user GROUP BY role""")
 show("方案/志愿统计",
      """SELECT (SELECT COUNT(*) FROM volunteer_plan) plans,

@@ -5,6 +5,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from demo_auth import ADMIN, PARENT, STUDENT
+
 BASE = "http://127.0.0.1:8080"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -43,14 +45,15 @@ def check(name, cond, detail=""):
         fails.append(name)
 
 
-def login(u, p):
-    r = call("POST", "/api/user/auth/login", body={"username": u, "password": p})
+def login(credentials):
+    r = call("POST", "/api/user/auth/login", body=credentials)
     return r["data"]["token"] if r.get("code") == 0 else None
 
 
-stu = login("stu001", "654321")
-par = login("par001", "123456")
-admin = login("admin", "admin123")
+stu = login(STUDENT)
+par = login(PARENT)
+admin = login(ADMIN)
+student_id = call("GET", "/api/user/auth/me", stu)["data"]["id"]
 
 print("=== 修复4：邀请码刷新 ===")
 old = call("GET", "/api/user/parent/invite-code", stu)["data"]
@@ -60,14 +63,13 @@ check("重新生成接口可用", new.get("code") == 0 and new_code and new_code
 now = call("GET", "/api/user/parent/invite-code", stu)["data"]
 check("再次获取返回新码", now == new_code, now)
 students = call("GET", "/api/user/parent/students", par)["data"]
-check("重新生成不影响已绑定关系", any(s["username"] == "stu001" for s in students))
+check("重新生成不影响已绑定关系", any(s["studentUserId"] == student_id for s in students))
 
 print("\n=== 修复2/3：家长只读查看绑定考生方案 ===")
 r = call("GET", "/api/recommend/plan/children", par)
 children = r["data"] if r.get("code") == 0 else None
-check("家长可获取绑定考生列表", children is not None and any(c["username"] == "stu001" for c in children),
+check("家长可获取绑定考生列表", children is not None and any(c["studentUserId"] == student_id for c in children),
       str(children)[:120])
-student_id = next((c["studentUserId"] for c in children if c["username"] == "stu001"), None) if children else None
 
 # 学生先建一个草稿方案用于验证（结束后删除）
 suffix = str(int(time.time()))[-5:]
