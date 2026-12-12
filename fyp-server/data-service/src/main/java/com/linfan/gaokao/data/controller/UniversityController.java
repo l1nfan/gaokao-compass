@@ -9,6 +9,7 @@ import com.linfan.gaokao.data.entity.MajorAdmissionScore;
 import com.linfan.gaokao.data.entity.SchoolAdmissionScore;
 import com.linfan.gaokao.data.entity.University;
 import com.linfan.gaokao.data.service.UniversityService;
+import com.linfan.gaokao.data.service.PublicQueryCache;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -27,8 +28,11 @@ public class UniversityController {
 
     private final UniversityService universityService;
 
-    public UniversityController(UniversityService universityService) {
+    private final PublicQueryCache cache;
+
+    public UniversityController(UniversityService universityService, PublicQueryCache cache) {
         this.universityService = universityService;
+        this.cache = cache;
     }
 
     /**
@@ -89,6 +93,6 @@ public class UniversityController {
      */
     @GetMapping("/filters")
     public Result<Map<String, List<OptionVO>>> filters() {
-        return Result.ok(universityService.filterOptions());
+        return Result.ok(cache.get("university-filters", PublicQueryCache.FILTERS, universityService::filterOptions));
     }
 }

@@ -1,19 +1,22 @@
-package com.linfan.gaokao.data.service;
+package com.linfan.gaokao.analysis.service;
 
 import com.linfan.gaokao.common.BizException;
 import com.linfan.gaokao.common.CategoryMapping;
 import jakarta.annotation.PreDestroy;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import javax.sql.DataSource;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -36,20 +39,22 @@ public class AdminDataService {
     private static final long OPTIONS_TTL_MS = 300_000L;
 
     private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
     private final ExecutorService executor = Executors.newFixedThreadPool(8, r -> {
         Thread t = new Thread(r, "admin-data");
         t.setDaemon(true);
         return t;
     });
     private final Map<String, CachedValue> cache = new ConcurrentHashMap<>();
-    /** 聚合表重建互斥标记，避免并发 DROP/CREATE 导致专业检索表不存在 */
+    /** 避免本实例重复执行耗时的招生计划聚合。 */
     private final AtomicBoolean refreshingMajorStats = new AtomicBoolean(false);
 
     private record CachedValue(Object value, long timestamp) {
     }
 
-    public AdminDataService(DataSource dataSource) {
+    public AdminDataService(DataSource dataSource, TransactionTemplate transactions) {
         this.jdbc = new JdbcTemplate(dataSource);
+        this.transactions = transactions;
     }
 
     @PreDestroy
@@ -61,7 +66,8 @@ public class AdminDataService {
      * 数据总览：各表行数与覆盖范围（并发查询 + 60s 缓存）。
      */
     public Map<String, Object> stats() {
-        Map<String, Object> cached = getCache("stats", STATS_TTL_MS);
+        String cacheKey = "stats|" + configValue("data.version");
+        Map<String, Object> cached = getCache(cacheKey, STATS_TTL_MS);
         if (cached != null) {
             return cached;
         }
@@ -99,7 +105,7 @@ public class AdminDataService {
         result.put("dedupEnabled", "true".equals(configValue("data.dedup.enabled")));
         result.put("refreshedAt", refreshedAt.join());
         result.put("cacheTtlSeconds", STATS_TTL_MS / 1000);
-        putCache("stats", result);
+        putCache(cacheKey, result);
         return result;
     }
 
@@ -112,61 +118,82 @@ public class AdminDataService {
         }
         String p = province.trim();
         String c = category.trim();
-        // 新高考改革过渡省份：物理类/历史类与旧科类近似合并，保证趋势不断档
+        // 同一来源同一年有精确科类时，不把新旧科类相加。
         List<String> categories = CategoryMapping.withAliases(c);
         String categoryIn = String.join(",", java.util.Collections.nCopies(categories.size(), "?"));
         Object[] categoryArgs = buildCategoryArgs(p, categories);
-        String cacheKey = "trend|" + p + "|" + c;
+        String cacheKey = "trend|" + p + "|" + c + "|" + configValue("data.version");
         Map<String, Object> cached = getCache(cacheKey, TREND_TTL_MS);
         if (cached != null) {
             return cached;
         }
         CompletableFuture<List<Map<String, Object>>> planFuture = CompletableFuture.supplyAsync(
-                () -> jdbc.queryForList("SELECT exam_year AS examYear, SUM(plan_count) AS planTotal "
+                () -> jdbc.queryForList("SELECT exam_year AS examYear, category, SUM(plan_count) AS planTotal "
                         + "FROM enrollment_plan WHERE province = ? AND category IN (" + categoryIn + ") "
-                        + "GROUP BY exam_year", categoryArgs), executor);
+                        + "GROUP BY exam_year, category", categoryArgs), executor);
         CompletableFuture<List<Map<String, Object>>> scoreFuture = CompletableFuture.supplyAsync(
-                () -> jdbc.queryForList("SELECT exam_year AS examYear, ROUND(AVG(min_score)) AS avgScore, "
-                        + "ROUND(AVG(min_rank)) AS avgRank, COUNT(*) AS recordCount "
+                () -> jdbc.queryForList("SELECT exam_year AS examYear, category, ROUND(AVG(min_score)) AS avgScore, "
+                        + "ROUND(AVG(min_rank)) AS avgRank, COUNT(*) AS recordCount, "
+                        + "COUNT(DISTINCT school_name) AS schoolCount "
                         + "FROM major_admission_score WHERE province = ? AND category IN (" + categoryIn + ") "
-                        + "GROUP BY exam_year", categoryArgs), executor);
+                        + "GROUP BY exam_year, category", categoryArgs), executor);
         CompletableFuture<List<Map<String, Object>>> lineFuture = CompletableFuture.supplyAsync(
-                () -> jdbc.queryForList("SELECT exam_year AS examYear, MAX(control_line) AS controlLine "
+                () -> jdbc.queryForList("SELECT exam_year AS examYear, category, MAX(control_line) AS controlLine "
                         + "FROM score_ranking WHERE province = ? AND category IN (" + categoryIn + ") "
-                        + "AND batch LIKE '%本科%' AND control_line IS NOT NULL GROUP BY exam_year", categoryArgs), executor);
-        CompletableFuture<Integer> latestYearFuture = CompletableFuture.supplyAsync(
-                () -> jdbc.queryForObject("SELECT MAX(exam_year) FROM enrollment_plan "
-                        + "WHERE province = ? AND category IN (" + categoryIn + ")", Integer.class, categoryArgs), executor);
-
+                        + "AND batch LIKE '%本科%' AND control_line IS NOT NULL GROUP BY exam_year, category", categoryArgs), executor);
         Map<Integer, Map<String, Object>> byYear = new TreeMap<>();
-        for (Map<String, Object> row : planFuture.join()) {
-            Map<String, Object> item = yearItem(byYear, row.get("examYear"));
-            item.put("planTotal", row.get("planTotal"));
+        var coverage = new LinkedHashMap<Source, Map<String, Object>>();
+        var categoriesUsed = new LinkedHashSet<String>();
+        for (Map<String, Object> row : jdbc.queryForList(
+                "SELECT exam_year AS examYear, category, dataset, status, source_note AS sourceNote "
+                        + "FROM dataset_coverage WHERE province = ? AND category IN (" + categoryIn + ") "
+                        + "AND dataset IN ('plan', 'major_score')", categoryArgs)) {
+            coverage.put(new Source(row.get("dataset"), row.get("examYear"), row.get("category")), row);
         }
-        for (Map<String, Object> row : scoreFuture.join()) {
+        Integer latestYear = null;
+        String latestCategory = null;
+        for (Map<String, Object> row : preferredRows(planFuture.join(), c)) {
             Map<String, Object> item = yearItem(byYear, row.get("examYear"));
-            item.put("avgScore", row.get("avgScore"));
-            item.put("avgRank", row.get("avgRank"));
+            categoriesUsed.add((String) row.get("category"));
+            addCoverage(item, row, "plan", coverage);
+            if (!"PARTIAL".equals(item.get("planStatus")) && row.get("planTotal") != null) {
+                item.put("planTotal", row.get("planTotal"));
+                int year = (int) item.get("examYear");
+                if (latestYear == null || year > latestYear) {
+                    latestYear = year;
+                    latestCategory = (String) row.get("category");
+                }
+            }
+        }
+        for (Map<String, Object> row : preferredRows(scoreFuture.join(), c)) {
+            Map<String, Object> item = yearItem(byYear, row.get("examYear"));
+            categoriesUsed.add((String) row.get("category"));
+            addCoverage(item, row, "major_score", coverage);
+            if (!"PARTIAL".equals(item.get("scoreStatus"))) {
+                item.put("avgScore", row.get("avgScore"));
+                item.put("avgRank", row.get("avgRank"));
+            }
+            item.put("schoolCount", row.get("schoolCount"));
             item.put("recordCount", row.get("recordCount"));
         }
-        for (Map<String, Object> row : lineFuture.join()) {
+        for (Map<String, Object> row : preferredRows(lineFuture.join(), c)) {
+            categoriesUsed.add((String) row.get("category"));
             Map<String, Object> item = yearItem(byYear, row.get("examYear"));
             item.put("controlLine", row.get("controlLine"));
         }
-        Integer latestYear = latestYearFuture.join();
         List<Map<String, Object>> topSchools = new ArrayList<>();
         if (latestYear != null) {
-            Object[] latestYearArgs = buildTopSchoolArgs(p, categories, latestYear);
             topSchools = jdbc.queryForList(
                     "SELECT school_name AS schoolName, SUM(plan_count) AS planTotal FROM enrollment_plan "
-                            + "WHERE province = ? AND category IN (" + categoryIn + ") AND exam_year = ? "
-                            + "GROUP BY school_name ORDER BY planTotal DESC LIMIT 10", latestYearArgs);
+                            + "WHERE province = ? AND category = ? AND exam_year = ? "
+                            + "GROUP BY school_name ORDER BY planTotal DESC, school_name ASC LIMIT 10",
+                    p, latestCategory, latestYear);
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("province", p);
         result.put("category", c);
-        result.put("categoriesUsed", categories);
-        if (categories.size() > 1 && hasCategoryData(p, categories.get(1))) {
+        result.put("categoriesUsed", List.copyOf(categoriesUsed));
+        if (categories.size() > 1 && categoriesUsed.contains(categories.get(1))) {
             result.put("historyMappingNote", CategoryMapping.mappingNote(c));
         }
         result.put("latestYear", latestYear);
@@ -181,7 +208,7 @@ public class AdminDataService {
      */
     public Map<String, Object> trendOptions(String province) {
         String p = StringUtils.hasText(province) ? province.trim() : "";
-        String cacheKey = "trend-options|" + p;
+        String cacheKey = "trend-options|" + p + "|" + configValue("data.version");
         Map<String, Object> cached = getCache(cacheKey, OPTIONS_TTL_MS);
         if (cached != null) {
             return cached;
@@ -220,50 +247,73 @@ public class AdminDataService {
         }
         long start = System.currentTimeMillis();
         try {
-            jdbc.execute("DROP TABLE IF EXISTS major_stats");
-        jdbc.execute("CREATE TABLE major_stats ("
-                + "  major_name   VARCHAR(128) NOT NULL COMMENT '专业名称',"
-                + "  school_count INT UNSIGNED NOT NULL COMMENT '开设院校数（全局去重）',"
-                + "  plan_total   BIGINT UNSIGNED NOT NULL COMMENT '招生计划总数',"
-                + "  avg_tuition  INT UNSIGNED DEFAULT NULL COMMENT '平均学费(元/年)',"
-                + "  updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
-                + "  PRIMARY KEY (major_name),"
-                + "  KEY idx_school_count (school_count),"
-                + "  KEY idx_plan_total (plan_total)"
-                + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='专业聚合统计（派生表）'");
-        int rows = jdbc.update("INSERT INTO major_stats (major_name, school_count, plan_total, avg_tuition) "
-                + "SELECT major_name, COUNT(DISTINCT school_name), COALESCE(SUM(plan_count), 0), ROUND(AVG(tuition)) "
-                + "FROM enrollment_plan FORCE INDEX(PRIMARY) GROUP BY major_name");
-        cache.clear();
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("rows", rows);
-        result.put("elapsedMs", System.currentTimeMillis() - start);
-        result.put("refreshedAt", LocalDateTime.now());
-        result.put("message", "major_stats 已重建，专业检索与无条件查询将使用最新聚合数据");
-        return result;
+            // MySQL 的 DDL 会隐式提交。先兼容尚未建表的库，后续只用事务性 DML。
+            jdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS major_stats (
+                        major_name   VARCHAR(128) NOT NULL COMMENT '专业名称',
+                        school_count INT UNSIGNED NOT NULL COMMENT '开设院校数（全局去重）',
+                        plan_total   BIGINT UNSIGNED NOT NULL COMMENT '招生计划总数',
+                        avg_tuition  INT UNSIGNED DEFAULT NULL COMMENT '平均学费(元/年)',
+                        updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                        PRIMARY KEY (major_name),
+                        KEY idx_school_count (school_count),
+                        KEY idx_plan_total (plan_total)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='专业聚合统计（派生表）'
+                    """);
+            Integer rows = transactions.execute(status -> {
+                jdbc.queryForObject("SELECT config_value FROM sys_config WHERE config_key='data.version' FOR UPDATE",
+                        String.class);
+                jdbc.update("DELETE FROM major_stats");
+                int count = jdbc.update("""
+                        INSERT INTO major_stats (major_name, school_count, plan_total, avg_tuition)
+                        SELECT major_name, COUNT(DISTINCT school_name), COALESCE(SUM(plan_count), 0), ROUND(AVG(tuition))
+                        FROM enrollment_plan FORCE INDEX(PRIMARY) GROUP BY major_name
+                        """);
+                if (count == 0) {
+                    throw new BizException("招生计划为空，已取消重建");
+                }
+                jdbc.update("UPDATE sys_config SET config_value = ? WHERE config_key='data.version'",
+                        UUID.randomUUID().toString());
+                return count;
+            });
+            cache.clear();
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("rows", rows);
+            result.put("elapsedMs", System.currentTimeMillis() - start);
+            result.put("refreshedAt", LocalDateTime.now());
+            result.put("message", "major_stats 已重建，专业检索与无条件查询将使用最新聚合数据");
+            return result;
         } finally {
             refreshingMajorStats.set(false);
         }
     }
 
-    /**
-     * 是否存在该科类的可用录取数据（用于判断映射是否真正发生）。
-     */
-    private boolean hasCategoryData(String province, String category) {
-        try {
-            Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM major_admission_score "
-                    + "WHERE province = ? AND category = ? AND min_rank IS NOT NULL LIMIT 1",
-                    Integer.class, province, category);
-            return count != null && count > 0;
-        } catch (Exception e) {
-            return false;
+    private record Source(Object dataset, Object year, Object category) {}
+
+    private static void addCoverage(Map<String, Object> destination, Map<String, Object> row, String dataset,
+                                    Map<Source, Map<String, Object>> coverage) {
+        var key = new Source(dataset, row.get("examYear"), row.get("category"));
+        var metadata = coverage.getOrDefault(key, Map.of());
+        String prefix = "plan".equals(dataset) ? "plan" : "score";
+        destination.put(prefix + "Category", row.get("category"));
+        destination.put(prefix + "Status", metadata.getOrDefault("status", "UNKNOWN"));
+        destination.put(prefix + "Note", metadata.get("sourceNote"));
+    }
+
+    private static List<Map<String, Object>> preferredRows(List<Map<String, Object>> rows, String category) {
+        Map<Object, Map<String, Object>> selected = new LinkedHashMap<>();
+        for (var row : rows) {
+            selected.merge(row.get("examYear"), row, (first, next) ->
+                    category.equals(next.get("category")) ? next : first);
         }
+        return List.copyOf(selected.values());
     }
 
     /**
      * 趋势查询参数：第一个为省份，其余为科类别名。
      */
-    private Object[] buildCategoryArgs(String province, List<String> categories) {        Object[] args = new Object[categories.size() + 1];
+    private Object[] buildCategoryArgs(String province, List<String> categories) {
+        Object[] args = new Object[categories.size() + 1];
         args[0] = province;
         for (int i = 0; i < categories.size(); i++) {
             args[i + 1] = categories.get(i);
@@ -271,18 +321,6 @@ public class AdminDataService {
         return args;
     }
 
-    /**
-     * 趋势 TOP 院校参数：省份 + 科类别名 + 年份。
-     */
-    private Object[] buildTopSchoolArgs(String province, List<String> categories, int latestYear) {
-        Object[] args = new Object[categories.size() + 2];
-        args[0] = province;
-        for (int i = 0; i < categories.size(); i++) {
-            args[i + 1] = categories.get(i);
-        }
-        args[args.length - 1] = latestYear;
-        return args;
-    }
 
     /**
      * 数据导入状态：各表行数与刷新时间。
@@ -297,51 +335,40 @@ public class AdminDataService {
         result.put("majorStats", count("major_stats"));
         result.put("majorStatsUpdatedAt", queryOne("SELECT MAX(updated_at) FROM major_stats"));
         result.put("dedupEnabled", "true".equals(configValue("data.dedup.enabled")));
-        result.put("note", "数据导入由 scripts/import_data.py 完成（arrow -> MySQL）；"
-                + "招生计划数据已去重（657 万 -> 329 万），重建聚合表可调用 /api/data/admin/refresh-major-stats");
+        result.put("dataVersion", configValue("data.version"));
+        result.put("note", "使用 scripts/import_data.py 初始化空表，更新招生计划后可重建专业聚合表。");
         return result;
     }
 
-    /**
-     * 全站公告（sys_config.system.notice，登录用户均可读取）。
-     */
     public Map<String, Object> publicNotice() {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("notice", configValue("system.notice"));
-        result.put("updatedAt", LocalDateTime.now());
-        return result;
+        return jdbc.queryForMap("SELECT config_value AS notice, updated_at AS updatedAt "
+                + "FROM sys_config WHERE config_key='system.notice'");
     }
 
-    /**
-     * 全部系统参数。
-     */
     public List<Map<String, Object>> configs() {
-        return jdbc.queryForList("SELECT config_key AS configKey, config_value AS configValue, "
-                + "description, updated_at AS updatedAt FROM sys_config ORDER BY config_key");
+        return readConfigs(false);
     }
 
-    /**
-     * 批量更新系统参数（只允许更新已存在的配置项）。
-     */
+    private List<Map<String, Object>> readConfigs(boolean lock) {
+        List<Map<String, Object>> items = jdbc.queryForList("""
+                SELECT config_key AS configKey, config_value AS configValue, description, updated_at AS updatedAt
+                FROM sys_config WHERE config_key <> 'data.version' ORDER BY config_key
+                """ + (lock ? " FOR UPDATE" : ""));
+        String version = ConfigPolicy.version(items);
+        items.forEach(item -> item.put("version", version));
+        return items;
+    }
+
+    /** 先锁定当前参数，合并并验证整组新值，再一次提交。 */
     public List<Map<String, Object>> updateConfigs(List<Map<String, String>> items) {
-        if (items == null || items.isEmpty()) {
-            throw new BizException("请提供要更新的配置项");
-        }
-        for (Map<String, String> item : items) {
-            String key = item.get("configKey");
-            String value = item.get("configValue");
-            if (!StringUtils.hasText(key) || value == null) {
-                throw new BizException("配置项的 key/value 不能为空");
-            }
-            Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM sys_config WHERE config_key = ?",
-                    Integer.class, key);
-            if (exists == null || exists == 0) {
-                throw new BizException("配置项不存在: " + key);
-            }
-            jdbc.update("UPDATE sys_config SET config_value = ? WHERE config_key = ?", value, key);
-        }
+        List<Map<String, Object>> result = transactions.execute(status -> {
+            var changes = ConfigPolicy.validate(readConfigs(true), items);
+            changes.forEach((key, value) ->
+                    jdbc.update("UPDATE sys_config SET config_value = ? WHERE config_key = ?", value, key));
+            return readConfigs(false);
+        });
         cache.clear();
-        return configs();
+        return result;
     }
 
     @SuppressWarnings("unchecked")
@@ -354,6 +381,9 @@ public class AdminDataService {
     }
 
     private void putCache(String key, Object value) {
+        if (cache.size() >= 512) {
+            cache.clear();
+        }
         cache.put(key, new CachedValue(value, System.currentTimeMillis()));
     }
 
@@ -365,7 +395,10 @@ public class AdminDataService {
         return byYear.computeIfAbsent(year, y -> {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("examYear", y);
-            item.put("planTotal", 0);
+            item.put("planTotal", null);
+            item.put("planStatus", "MISSING");
+            item.put("scoreStatus", "MISSING");
+            item.put("schoolCount", 0);
             item.put("avgScore", null);
             item.put("avgRank", null);
             item.put("recordCount", 0);

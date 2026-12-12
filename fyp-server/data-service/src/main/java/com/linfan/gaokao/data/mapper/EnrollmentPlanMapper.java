@@ -84,52 +84,41 @@ public interface EnrollmentPlanMapper extends BaseMapper<EnrollmentPlan> {
                      @Param("subjectRequirement") String subjectRequirement,
                      @Param("keyword") String keyword);
 
-    /**
-     * 某个专业在各院校的招生明细（专业详情页用）。
-     */
-    @Select("<script>"
-            + "SELECT school_name AS schoolName, school_code AS schoolCode, "
-            + "       major_code AS majorCode, major_group AS majorGroup, major_note AS majorNote, "
-            + "       subject_requirement AS subjectRequirement, plan_count AS planCount, "
-            + "       duration_years AS durationYears, tuition, batch, enroll_type AS enrollType, "
-            + "       category, exam_year AS examYear, province "
-            + "FROM enrollment_plan "
-            + "<where>"
-            + "  AND major_name = #{majorName}"
-            + "  <if test='province != null and province != \"\"'>AND province = #{province}</if>"
-            + "  <if test='examYear != null'>AND exam_year = #{examYear}</if>"
-            + "  <if test='category != null and category != \"\"'>AND category = #{category}</if>"
-            + "  <if test='batch != null and batch != \"\"'>AND batch = #{batch}</if>"
-            + "</where>"
-            + "ORDER BY planCount DESC, schoolName ASC "
-            + "LIMIT #{offset}, #{size}"
-            + "</script>")
-    List<Map<String, Object>> selectMajorPlans(@Param("majorName") String majorName,
-                                              @Param("province") String province,
-                                              @Param("examYear") Integer examYear,
-                                              @Param("category") String category,
-                                              @Param("batch") String batch,
-                                              @Param("offset") long offset,
-                                              @Param("size") long size);
+    record PlanFilter(String majorName, String majorKeyword, String schoolName, String schoolKeyword,
+                      String province, Integer examYear, String category, String batch,
+                      String subjectRequirement, long offset, long size) {}
 
-    /**
-     * 某个专业招生明细总数（与 selectMajorPlans 条件一致）。
-     */
-    @Select("<script>"
-            + "SELECT COUNT(*) FROM enrollment_plan "
-            + "<where>"
-            + "  AND major_name = #{majorName}"
-            + "  <if test='province != null and province != \"\"'>AND province = #{province}</if>"
-            + "  <if test='examYear != null'>AND exam_year = #{examYear}</if>"
-            + "  <if test='category != null and category != \"\"'>AND category = #{category}</if>"
-            + "  <if test='batch != null and batch != \"\"'>AND batch = #{batch}</if>"
-            + "</where>"
-            + "</script>")
-    long countMajorPlans(@Param("majorName") String majorName,
-                         @Param("province") String province,
-                         @Param("examYear") Integer examYear,
-                         @Param("category") String category,
-                         @Param("batch") String batch);
+    // 列表和计数共用条件，精确名字用于点入详情，关键字用于联想。
+    String PLAN_WHERE = """
+            FROM enrollment_plan
+            <where>
+              <if test="majorName != null">AND major_name = #{majorName}</if>
+              <if test="schoolName != null">AND school_name = #{schoolName}</if>
+              <if test="majorKeyword != null">AND major_name LIKE CONCAT('%', #{majorKeyword}, '%')</if>
+              <if test="schoolKeyword != null">AND school_name LIKE CONCAT('%', #{schoolKeyword}, '%')</if>
+              <if test="province != null">AND province = #{province}</if>
+              <if test="examYear != null">AND exam_year = #{examYear}</if>
+              <if test="category != null">AND category = #{category}</if>
+              <if test="batch != null">AND batch = #{batch}</if>
+              <if test="subjectRequirement != null">AND subject_requirement = #{subjectRequirement}</if>
+            </where>
+            """;
+
+    @Select("""
+            <script>
+            SELECT id, school_name AS schoolName, school_code AS schoolCode, major_name AS majorName,
+                   major_code AS majorCode, major_group AS majorGroup, major_note AS majorNote,
+                   subject_requirement AS subjectRequirement, plan_count AS planCount,
+                   duration_years AS durationYears, tuition, batch, enroll_type AS enrollType,
+                   category, exam_year AS examYear, province
+            """ + PLAN_WHERE + """
+            ORDER BY plan_count DESC, school_name ASC, id ASC LIMIT #{offset}, #{size}
+            </script>
+            """)
+    List<Map<String, Object>> selectMajorPlans(PlanFilter filter);
+
+    @Select("<script>SELECT COUNT(*) " + PLAN_WHERE + "</script>")
+    long countMajorPlans(PlanFilter filter);
 
     /**
      * 无筛选条件（仅关键字）的专业聚合检索：走 major_stats 汇总表。

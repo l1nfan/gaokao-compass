@@ -5,6 +5,7 @@ import com.linfan.gaokao.common.PageUtil;
 import com.linfan.gaokao.common.Result;
 import com.linfan.gaokao.data.dto.OptionVO;
 import com.linfan.gaokao.data.service.RankingService;
+import com.linfan.gaokao.data.service.PublicQueryCache;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -22,8 +23,11 @@ public class RankingController {
 
     private final RankingService rankingService;
 
-    public RankingController(RankingService rankingService) {
+    private final PublicQueryCache cache;
+
+    public RankingController(RankingService rankingService, PublicQueryCache cache) {
         this.rankingService = rankingService;
+        this.cache = cache;
     }
 
     /**
@@ -48,7 +52,8 @@ public class RankingController {
     public Result<Map<String, List<OptionVO>>> options(
             @RequestParam(required = false) String province,
             @RequestParam(required = false) Integer examYear) {
-        return Result.ok(rankingService.filterOptions(province, examYear));
+        return Result.ok(cache.get("ranking-filters", PublicQueryCache.FILTERS,
+                () -> rankingService.filterOptions(province, examYear), province, examYear));
     }
 
     /**
@@ -60,7 +65,9 @@ public class RankingController {
             @RequestParam Integer examYear,
             @RequestParam String category,
             @RequestParam int score) {
-        return Result.ok(rankingService.scoreToRank(province, examYear, category, score));
+        return Result.ok(cache.get("score-to-rank", PublicQueryCache.ROW,
+                () -> rankingService.scoreToRank(province, examYear, category, score),
+                province, examYear, category, score));
     }
 
     /**
@@ -83,6 +90,7 @@ public class RankingController {
             @RequestParam String province,
             @RequestParam Integer examYear,
             @RequestParam String category) {
-        return Result.ok(rankingService.controlLines(province, examYear, category));
+        return Result.ok(cache.get("control-lines", PublicQueryCache.ROWS,
+                () -> rankingService.controlLines(province, examYear, category), province, examYear, category));
     }
 }

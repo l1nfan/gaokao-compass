@@ -5,6 +5,7 @@ import com.linfan.gaokao.common.PageUtil;
 import com.linfan.gaokao.common.Result;
 import com.linfan.gaokao.data.dto.OptionVO;
 import com.linfan.gaokao.data.service.ScoreService;
+import com.linfan.gaokao.data.service.PublicQueryCache;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 录取数据检索接口（模块5）。
@@ -22,8 +24,11 @@ public class ScoreController {
 
     private final ScoreService scoreService;
 
-    public ScoreController(ScoreService scoreService) {
+    private final PublicQueryCache cache;
+
+    public ScoreController(ScoreService scoreService, PublicQueryCache cache) {
         this.scoreService = scoreService;
+        this.cache = cache;
     }
 
     /**
@@ -50,9 +55,13 @@ public class ScoreController {
             @RequestParam(required = false, defaultValue = "scoreDesc") String sortBy,
             @RequestParam(defaultValue = "1") long page,
             @RequestParam(defaultValue = "20") long size) {
-        return Result.ok(scoreService.page(province, examYear, category, batch,
-                minScore, maxScore, minRank, maxRank, schoolKeyword, majorKeyword,
-                subjectRequirement, is985, is211, sortBy, PageUtil.page(page), PageUtil.size(size)));
+        Supplier<PageResult<Map<String, Object>>> query = () -> scoreService.page(province, examYear,
+                category, batch, minScore, maxScore, minRank, maxRank, schoolKeyword, majorKeyword,
+                subjectRequirement, is985, is211, sortBy, PageUtil.page(page), PageUtil.size(size));
+        return Result.ok(page > 2 || schoolKeyword != null || majorKeyword != null ? query.get()
+                : cache.get("score-page", PublicQueryCache.PAGE, query,
+                        province, examYear, category, batch, minScore, maxScore, minRank, maxRank,
+                        subjectRequirement, is985, is211, sortBy, page, size));
     }
 
     /**
@@ -62,6 +71,7 @@ public class ScoreController {
     public Result<Map<String, List<OptionVO>>> filters(
             @RequestParam(required = false) String province,
             @RequestParam(required = false) Integer examYear) {
-        return Result.ok(scoreService.filterOptions(province, examYear));
+        return Result.ok(cache.get("score-filters", PublicQueryCache.FILTERS,
+                () -> scoreService.filterOptions(province, examYear), province, examYear));
     }
 }

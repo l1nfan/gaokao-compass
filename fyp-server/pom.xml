@@ -17,10 +17,12 @@
     <module>gaokao-gateway</module>
     <module>user-service</module>
     <module>data-service</module>
+    <module>analysis-service</module>
     <module>recommend-service</module>
   </modules>
 
   <properties>
+    <fyp.output>target</fyp.output>
     <java.version>17</java.version>
     <maven.compiler.source>17</maven.compiler.source>
     <maven.compiler.target>17</maven.compiler.target>
@@ -81,6 +83,7 @@
   </dependencyManagement>
 
   <build>
+    <directory>${project.basedir}/${fyp.output}</directory>
     <pluginManagement>
       <plugins>
         <plugin>
@@ -95,9 +98,15 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.15.0</version>
         <configuration>
           <parameters>true</parameters>
         </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.4</version>
       </plugin>
     </plugins>
   </build>

@@ -1,6 +1,7 @@
 ﻿# 一键启动本地开发环境（Windows PowerShell）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/start-dev.ps1
-$ErrorActionPreference = 'SilentlyContinue'
+param([switch]$Nacos, [switch]$SecondData, [switch]$Restart)
+$ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $LogDir = Join-Path $Root '.workbuddy\tmp\runlogs'
 New-Item -ItemType Directory -Force $LogDir | Out-Null
@@ -12,7 +13,7 @@ function Test-Port([int]$Port) {
 
 function Wait-Http([string]$Url, [int]$Seconds = 60) {
     for ($i = 0; $i -lt $Seconds; $i++) {
-        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3
+        try { $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3 } catch { $resp = $null }
         if ($resp -and $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500) { return $true }
         Start-Sleep -Seconds 1
     }
@@ -21,7 +22,7 @@ function Wait-Http([string]$Url, [int]$Seconds = 60) {
 
 Write-Host '== 检查 MySQL / Redis ==' -ForegroundColor Cyan
 if (-not (Test-Port 3306)) {
-    Start-Service MySQL80
+    Start-Service MySQL80 -ErrorAction SilentlyContinue
     if (Test-Port 3306) {
         Write-Host 'MySQL80 已启动'
     } else {
@@ -30,7 +31,7 @@ if (-not (Test-Port 3306)) {
 }
 
 if (-not (Test-Port 6379)) {
-    Start-Service Redis
+    Start-Service Redis -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
     if (-not (Test-Port 6379)) {
         $redisHome = $env:REDIS_HOME
@@ -46,19 +47,51 @@ if (-not (Test-Port 6379)) {
 }
 
 Write-Host '== 启动后端 ==' -ForegroundColor Cyan
+$envFile = Join-Path $Root 'fyp-server\.env'
+if (Test-Path $envFile) {
+    Get-Content $envFile | ForEach-Object {
+        if ($_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+            if ($null -eq [Environment]::GetEnvironmentVariable($matches[1], 'Process')) {
+                [Environment]::SetEnvironmentVariable($matches[1], $matches[2].Trim().Trim('"').Trim("'"), 'Process')
+            }
+        }
+    }
+}
+$profiles = @($env:SPRING_PROFILES_ACTIVE -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($Nacos -and 'nacos' -notin $profiles) {
+    $profiles += 'nacos'
+    $env:SPRING_PROFILES_ACTIVE = $profiles -join ','
+}
+$discovery = 'nacos' -in $profiles
+if ($SecondData -and !$discovery) { throw '第二个数据实例需要同时使用 -Nacos' }
 $services = @(
     @{ Module = 'user-service'; Port = 8081; Health = '/api/user/ping' },
     @{ Module = 'data-service'; Port = 8082; Health = '/api/data/ping' },
     @{ Module = 'recommend-service'; Port = 8083; Health = '/api/recommend/ping' },
+    @{ Module = 'analysis-service'; Port = 8084; Health = '/api/analysis/ping' },
     @{ Module = 'gaokao-gateway'; Port = 8080; Health = '/actuator/health' }
 )
 $restart = Join-Path $Root 'fyp-server\restart-service.ps1'
-foreach ($svc in $services) {
-    if (-not (Test-Port $svc.Port)) {
-        Write-Host "启动 $($svc.Module)..."
-        & $restart -Module $svc.Module -Port $svc.Port -HealthPath $svc.Health
-    } else {
-        Write-Host "$($svc.Module) 已在 $($svc.Port) 运行，跳过"
+if ($SecondData) {
+    $services += @{ Module = 'data-service'; Port = 8182; Health = '/api/data/ping' }
+}
+if (!$Restart -and ($discovery -or $Nacos)) {
+    foreach ($svc in $services) {
+        if (Test-Port $svc.Port) {
+            throw "端口 $($svc.Port) 已占用。切换注册模式时加 -Restart 重启本项目实例，防止沿用旧路由。"
+        }
+    }
+}
+if ($discovery -and !$env:NACOS_ADDR) {
+    & (Join-Path $PSScriptRoot 'start-nacos.ps1')
+}
+$pending = @($services | Where-Object { $Restart -or !(Test-Port $_.Port) })
+if ($pending.Count -gt 0) {
+    & mvn -B -ntp -f "$Root\fyp-server\pom.xml" '-Dfyp.output=target/cloud' -DskipTests package
+    if ($LASTEXITCODE -ne 0) { throw '后端构建失败，原服务保持运行' }
+    foreach ($svc in $pending) {
+        Write-Host "启动 $($svc.Module) 端口 $($svc.Port)"
+        & $restart -Module $svc.Module -Port $svc.Port -HealthPath $svc.Health -SkipBuild
     }
 }
 
@@ -77,8 +110,10 @@ $checks = @(
     @{ Name = 'user'; Url = 'http://127.0.0.1:8081/api/user/ping' },
     @{ Name = 'data'; Url = 'http://127.0.0.1:8082/api/data/ping' },
     @{ Name = 'recommend'; Url = 'http://127.0.0.1:8083/api/recommend/ping' },
+    @{ Name = 'analysis'; Url = 'http://127.0.0.1:8084/api/analysis/ping' },
     @{ Name = 'frontend'; Url = 'http://127.0.0.1:5173/' }
 )
+if ($SecondData) { $checks += @{ Name = 'data-2'; Url = 'http://127.0.0.1:8182/api/data/ping' } }
 $ok = $true
 foreach ($c in $checks) {
     if (Wait-Http $c.Url 60) {

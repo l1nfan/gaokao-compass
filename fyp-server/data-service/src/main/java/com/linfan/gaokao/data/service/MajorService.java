@@ -60,20 +60,20 @@ public class MajorService {
     /**
      * 某个专业在各院校的招生明细。
      */
-    public PageResult<Map<String, Object>> plans(String majorName, String province, Integer examYear,
-                                                 String category, String batch,
+    public PageResult<Map<String, Object>> plans(String majorName, String majorKeyword,
+                                                 String schoolName, String schoolKeyword,
+                                                 String province, Integer examYear,
+                                                 String category, String batch, String subjectRequirement,
                                                  long page, long size) {
-        if (!StringUtils.hasText(majorName)) {
-            throw new com.linfan.gaokao.common.BizException("专业名称不能为空");
+        if (!StringUtils.hasText(majorName) && !StringUtils.hasText(schoolName)
+                && !StringUtils.hasText(schoolKeyword) && !StringUtils.hasText(majorKeyword)) {
+            throw new com.linfan.gaokao.common.BizException("请填写院校名称或专业名称");
         }
-        String p = trim(province);
-        String c = trim(category);
-        String b = trim(batch);
-        long offset = (page - 1) * size;
-
-        List<Map<String, Object>> records = enrollmentPlanMapper.selectMajorPlans(
-                majorName.trim(), p, examYear, c, b, offset, size);
-        long total = enrollmentPlanMapper.countMajorPlans(majorName.trim(), p, examYear, c, b);
+        var filter = new EnrollmentPlanMapper.PlanFilter(trim(majorName), trim(majorKeyword), trim(schoolName),
+                trim(schoolKeyword), trim(province), examYear, trim(category), trim(batch),
+                trim(subjectRequirement), (page - 1) * size, size);
+        List<Map<String, Object>> records = enrollmentPlanMapper.selectMajorPlans(filter);
+        long total = enrollmentPlanMapper.countMajorPlans(filter);
         return PageResult.of(total, page, size, records);
     }
 

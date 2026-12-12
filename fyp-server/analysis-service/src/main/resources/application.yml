@@ -1,0 +1,28 @@
+server:
+  address: ${SERVICE_BIND_IP:127.0.0.1}
+  port: 8084
+
+spring:
+  config:
+    import: classpath:fyp-cloud.yml
+  application:
+    name: analysis-service
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      timeout: 1200ms
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:gaokao}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:}
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 2
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

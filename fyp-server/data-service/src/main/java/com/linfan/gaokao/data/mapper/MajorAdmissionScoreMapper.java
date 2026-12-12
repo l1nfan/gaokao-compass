@@ -46,13 +46,12 @@ public interface MajorAdmissionScoreMapper extends BaseMapper<MajorAdmissionScor
             + "  <if test='is211 != null'>AND is_211 = #{is211}</if>"
             + "</where>"
             + "<choose>"
-            // 默认/降序路径只按单列排序，避免多列排序触发 250 万行 filesort（2.5s -> 0.3s）；
-            // 升序路径用户较少，保留 NULL 排最后。
-            + "  <when test='sortBy == \"scoreAsc\"'>ORDER BY min_score IS NULL, min_score ASC</when>"
-            + "  <when test='sortBy == \"rankAsc\"'>ORDER BY min_rank IS NULL, min_rank ASC</when>"
-            + "  <when test='sortBy == \"rankDesc\"'>ORDER BY min_rank DESC</when>"
-            + "  <when test='sortBy == \"enrollDesc\"'>ORDER BY enroll_count DESC</when>"
-            + "  <otherwise>ORDER BY min_score DESC</otherwise>"
+            // 使用同向主键作为次序，保证同分记录跨页稳定。
+            + "  <when test='sortBy == \"scoreAsc\"'>ORDER BY min_score IS NULL, min_score ASC, id ASC</when>"
+            + "  <when test='sortBy == \"rankAsc\"'>ORDER BY min_rank IS NULL, min_rank ASC, id ASC</when>"
+            + "  <when test='sortBy == \"rankDesc\"'>ORDER BY min_rank DESC, id DESC</when>"
+            + "  <when test='sortBy == \"enrollDesc\"'>ORDER BY enroll_count DESC, id DESC</when>"
+            + "  <otherwise>ORDER BY min_score DESC, id DESC</otherwise>"
             + "</choose>"
             + "LIMIT #{offset}, #{size}"
             + "</script>")

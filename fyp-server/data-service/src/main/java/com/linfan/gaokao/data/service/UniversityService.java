@@ -90,12 +90,12 @@ public class UniversityService {
 
         // 排序：排名为空的院校排在后面（MySQL 默认 NULL 排最前，需显式 IS NULL 排序）
         if ("name".equals(sortBy)) {
-            wrapper.orderByAsc(University::getSchoolName);
+            wrapper.orderByAsc(University::getSchoolName).orderByAsc(University::getId);
         } else if ("master".equals(sortBy)) {
-            wrapper.orderByDesc(University::getMasterPointCount);
+            wrapper.orderByDesc(University::getMasterPointCount).orderByAsc(University::getId);
         } else {
             // 使用 last 追加原始 ORDER BY，避免 LambdaQueryWrapper 无法表达 NULLS LAST
-            wrapper.last("ORDER BY (rank_no IS NULL), rank_no ASC");
+            wrapper.last("ORDER BY (rank_no IS NULL), rank_no ASC, id ASC");
         }
 
         Page<University> result = universityMapper.selectPage(new Page<>(page, size), wrapper);

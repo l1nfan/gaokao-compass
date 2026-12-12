@@ -5,6 +5,7 @@ import com.linfan.gaokao.common.PageUtil;
 import com.linfan.gaokao.common.Result;
 import com.linfan.gaokao.data.dto.OptionVO;
 import com.linfan.gaokao.data.service.MajorService;
+import com.linfan.gaokao.data.service.PublicQueryCache;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 专业查询接口（模块4）。
@@ -22,8 +24,11 @@ public class MajorController {
 
     private final MajorService majorService;
 
-    public MajorController(MajorService majorService) {
+    private final PublicQueryCache cache;
+
+    public MajorController(MajorService majorService, PublicQueryCache cache) {
         this.majorService = majorService;
+        this.cache = cache;
     }
 
     /**
@@ -40,8 +45,12 @@ public class MajorController {
             @RequestParam(required = false, defaultValue = "schoolCount") String sortBy,
             @RequestParam(defaultValue = "1") long page,
             @RequestParam(defaultValue = "20") long size) {
-        return Result.ok(majorService.page(keyword, province, examYear, category, batch,
-                subjectRequirement, sortBy, PageUtil.page(page), PageUtil.size(size)));
+        Supplier<PageResult<Map<String, Object>>> query = () ->
+                majorService.page(keyword, province, examYear, category, batch,
+                        subjectRequirement, sortBy, PageUtil.page(page), PageUtil.size(size));
+        return Result.ok(page > 2 || keyword != null ? query.get()
+                : cache.get("major-page", PublicQueryCache.PAGE, query,
+                        province, examYear, category, batch, subjectRequirement, sortBy, page, size));
     }
 
     /**
@@ -49,15 +58,19 @@ public class MajorController {
      */
     @GetMapping("/plans")
     public Result<PageResult<Map<String, Object>>> plans(
-            @RequestParam String majorName,
+            @RequestParam(required = false) String majorName,
+            @RequestParam(required = false) String majorKeyword,
+            @RequestParam(required = false) String schoolName,
+            @RequestParam(required = false) String schoolKeyword,
             @RequestParam(required = false) String province,
             @RequestParam(required = false) Integer examYear,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String batch,
+            @RequestParam(required = false) String subjectRequirement,
             @RequestParam(defaultValue = "1") long page,
             @RequestParam(defaultValue = "20") long size) {
-        return Result.ok(majorService.plans(majorName, province, examYear, category, batch,
-                PageUtil.page(page), PageUtil.size(size)));
+        return Result.ok(majorService.plans(majorName, majorKeyword, schoolName, schoolKeyword,
+                province, examYear, category, batch, subjectRequirement, PageUtil.page(page), PageUtil.size(size)));
     }
 
     /**
@@ -67,6 +80,7 @@ public class MajorController {
     public Result<Map<String, List<OptionVO>>> filters(
             @RequestParam(required = false) String province,
             @RequestParam(required = false) Integer examYear) {
-        return Result.ok(majorService.filterOptions(province, examYear));
+        return Result.ok(cache.get("major-filters", PublicQueryCache.FILTERS,
+                () -> majorService.filterOptions(province, examYear), province, examYear));
     }
 }

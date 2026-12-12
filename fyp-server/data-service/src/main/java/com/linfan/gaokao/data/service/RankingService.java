@@ -3,6 +3,7 @@ package com.linfan.gaokao.data.service;
 import com.linfan.gaokao.common.BizException;
 import com.linfan.gaokao.common.CategoryMapping;
 import com.linfan.gaokao.common.PageResult;
+import com.linfan.gaokao.common.ScoreLimits;
 import com.linfan.gaokao.data.dto.OptionVO;
 import com.linfan.gaokao.data.mapper.ScoreRankingMapper;
 import org.springframework.stereotype.Service;
@@ -67,9 +68,7 @@ public class RankingService {
             throw new BizException("请选择高考年份");
         }
         String c = requireText(category, "请选择科类");
-        if (score < 0 || score > 750) {
-            throw new BizException("分数不合法：应在 0~750 之间");
-        }
+        ScoreLimits.validate(p, score);
         Map<String, Object> row = rankingMapper.selectScoreToRank(p, examYear, c, score);
         if (row == null) {
             // 新高考改革过渡省份：当前科类缺历史年份时，尝试旧科类（物理类↔理科、历史类↔文科）
