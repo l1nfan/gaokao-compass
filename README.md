@@ -1,110 +1,201 @@
-# 高考志愿辅助填报系统（gaokao-application-assistant）
+# 高考志愿罗盘
 
-基于 Spring Boot + Vue 3 的高考志愿辅助填报系统，提供院校/专业/录取数据查询、一分一段位次换算、智能推荐、志愿方案评估、家长只读查看、管理后台等能力。
+高考志愿罗盘帮助考生和家长查询院校与专业、换算分数与位次，并结合历年录取数据和当年招生计划比较不同志愿方案的风险。
+
+[功能概览](#功能概览) · [数据范围](#数据范围) · [本地运行](#本地运行) · [邮箱登录与演示账号](#邮箱登录与演示账号) · [AI 志愿助手](#ai-志愿助手) · [项目结构](#项目结构) · [测试与构建](#测试与构建)
+
+> **本系统仅用于模拟填报。** 确认后，方案会在系统内锁定，不会提交到省级招生考试机构。录取概率根据历史数据估算，正式填报前请核对当年招生计划、院校招生章程和省级招生考试机构公告。
 
 ## 功能概览
 
-- 院校查询：院校列表、详情、历年投档线
-- 专业查询：专业聚合、招生计划、专业录取分
-- 录取检索：按省份/年份/科类/批次/分数/位次/院校/专业组合筛选
-- 一分一段：分数 ↔ 位次换算、批次控制线
-- 智能推荐：结合考生档案与家庭偏好生成冲/稳/保清单
-- 志愿填报：方案 CRUD、拖拽排序、确认提交、家长只读查看
-- 方案评估：概率内核、风险等级、方案对比、CSV/PDF 导出、只读分享
-- AI 志愿助手（DeepSeek）：推荐页内嵌“一句话帮我填条件 + AI 解读”，方案评估页内嵌“AI 体检”；不新增独立 AI 页面，AI 不直接计算位次/概率
-- 游客浏览：未登录可查公共数据、体验智能推荐；加入方案/保存等操作提示登录
-- 管理后台：数据总览、趋势图、用户管理、参数配置、数据导入状态
-- 方案分享：8 位只读分享码，公开 `/share/{code}` 页面，不含账号隐私
+| 使用场景 | 可以做什么 |
+| --- | --- |
+| 查院校与专业 | 按省份、年份、科类和批次检索招生计划、院校投档线和专业录取分数，查看选科要求与学费。 |
+| 查分数与位次 | 在「一分一段」查看分数段人数、累计人数和批次控制线，换算分数与位次。 |
+| 生成推荐 | 输入分数或位次，结合选科、意向地区、专业和学费上限筛选。结果按「冲、稳、保」分档，并标明待评估项。 |
+| 模拟填报 | 将推荐加入志愿表，拖拽排序、保存草稿、复制或重命名方案。只有考生本人可以模拟确认，确认后可复制成新草稿继续调整。 |
+| 比较方案 | 查看风险等级、评估覆盖率和各志愿的录取概率，对比方案，导出 CSV 或 PDF。缺少数据的志愿不计入平均概率。 |
+| 家长协作 | 家长用邀请码绑定考生后，可为该考生生成推荐、编辑自己的草稿，也可只读查看和导出考生的方案。 |
+| 后台管理 | 管理员可查看数据统计、趋势和导入状态，管理用户、公告及模型参数，并检查服务状态。 |
 
-## 技术栈
+游客可以直接查询公开数据和生成推荐。保存方案需要登录。方案所有者可生成 8 位分享码，持码人可通过 `/share/{code}` 只读查看方案。分享码有效期为 30 天，所有者可提前撤销。分享页面会展示方案名和成绩，请妥善保管链接。
 
-- 后端：Spring Boot 3.4、Spring Cloud Gateway、MyBatis-Plus、MySQL 8、Redis、JWT、PDFBox
-- 前端：Vue 3、Vite 6、Element Plus、ECharts、Pinia、Vue Router
-- AI：DeepSeek OpenAI 兼容接口（可配置 Base URL/模型；未配置 Key 时 AI 入口自动隐藏，不影响原有功能）
-- 数据：招生计划约 329 万行、专业录取约 252 万行、一分一段约 11.5 万行、院校投档约 53.5 万行
-- 测试：Python 接口验收脚本、Edge headless UI 冒烟、JMeter 并发测试
+## 数据范围
 
-## 仓库结构
+项目历史数据覆盖 **2022–2025 年**。样例库含约 329 万条招生计划、252 万条专业录取记录、53.5 万条院校投档记录和 11.5 万条一分一段记录。原始数据集需自行准备，西藏暂无一分一段数据。
 
-```text
-fyp-server/           Spring Boot 多模块后端
-  gaokao-common/      公共组件、JWT、UserContext、异常处理
-  gaokao-gateway/     网关鉴权、路由
-  user-service/       用户/档案/家长绑定
-  data-service/       院校/专业/录取/一分一段/后台数据
-  recommend-service/  推荐、概率内核、志愿方案、PDF 导出
-fyp-web/              Vue 3 前端
-db/                   数据表结构与业务表结构
-scripts/              数据导入、清洗、诊断与验收脚本
-docs/                 项目说明、JMeter 报告
-```
+**2026 年仅补充了广东省部分数据**，包括普通类一分一段、批次控制线、本科批院校专业组投档线，以及深圳大学在广东的 145 条分专业录取记录（物理类 105 条、历史类 40 条）。院校专业组投档线不能直接当作组内各专业的录取分数。
+
+推荐优先匹配目标年份的招生计划，核对专业组、批次、招生类型、选科要求和专项条件。计划收录不全时，结果只包含已收录的计划。找不到当年计划时，页面会标明哪些结果仅供历史参考。
+
+方案评估结合覆盖率、志愿梯度和集中度提示风险。**评估覆盖率**表示已有评估结果的志愿占比。例如，10 个志愿中有 8 个可评估，覆盖率就是 80%，整套方案的录取概率不能由此推断。回测只检验模拟位次是否达到历史录取门槛。
+
+可在 `sys_config` 表中通过 `model.aggregate.strategy` 选择同组历史录取记录的门槛计算方式，支持 `EASIEST`（默认）、`HARDEST` 和 `MEDIAN`。
 
 ## 本地运行
 
-1. 准备 MySQL 8、Redis，并创建数据库 `gaokao`。
-2. 在 `fyp-server/.env` 配置数据库和内部令牌（该文件不会提交到 Git）。
-3. 导入数据（数据源不在仓库中，需自备 `gaokao/` arrow 数据集）：
-   ```text
-   python scripts/import_data.py
-   python scripts/refresh_major_stats.py
-   python scripts/refresh_filter_options.py
-   ```
-4. 一键启动后端和前端：
-   ```text
-   powershell -ExecutionPolicy Bypass -File scripts/start-dev.ps1
-   ```
-   也可以按模块手动启动（见 `fyp-server/restart-service.ps1`）。
-5. 访问 `http://127.0.0.1:5173/`。
-6. 生产构建：
-   ```text
-   powershell -ExecutionPolicy Bypass -File scripts/build-prod.ps1
-   ```
-7. 可选：配置 AI 志愿助手（DeepSeek）
-   - 复制 `fyp-server/.env.example` 为 `fyp-server/.env`，或在已有 `.env` 中补充：
-     ```text
-     DEEPSEEK_API_KEY=sk-你的Key
-     AI_BASE_URL=https://api.deepseek.com/v1
-     AI_MODEL=deepseek-chat
-     ```
-   - 重启 `recommend-service` 后，推荐页会显示“AI 帮我填条件/解读本次结果”，方案评估页会显示“AI 体检”。
-   - 未配置 Key 时前端自动隐藏 AI 入口；AI 只发送省份、分数、位次、科类与偏好，不发送姓名、手机号、账号。
-   - 第一版不新增 AI 路由/导航页，全部嵌入现有推荐页和方案评估页。
-8. 可选：配置 QQ 邮箱验证码
-   - 在 `fyp-server/.env` 中填写：
-     ```text
-     MAIL_ENABLED=true
-     MAIL_HOST=smtp.qq.com
-     MAIL_PORT=465
-     MAIL_USERNAME=你的QQ邮箱@qq.com
-     MAIL_AUTH_CODE=QQ邮箱SMTP授权码
-     MAIL_FROM=你的QQ邮箱@qq.com
-     ```
-   - `MAIL_AUTH_CODE` 是 QQ 邮箱设置中开启 SMTP 后生成的授权码，不是登录密码。
-   - 重启 `user-service` 后，注册和找回密码会通过邮箱发送 6 位验证码；本地将 `MAIL_ENABLED=false` 时返回 mock 验证码，便于开发调试。
-   - 注册邮箱会写入 `sys_user.email`，并受唯一索引保护；找回密码支持新邮箱账号和旧手机号账号两种方式。
+以下命令在仓库根目录的 Windows PowerShell 中执行。准备 JDK 17 或更高版本、Maven、Node.js（推荐 22）、Python 3.10+、MySQL 8 和 Redis。
 
-## 演示账号
+### 1. 安装依赖并配置环境
 
-| 角色 | 账号 | 密码 |
+```powershell
+npm ci --prefix fyp-web
+python -m pip install "pymysql[rsa]" pandas pyarrow
+if (-not (Test-Path fyp-server/.env)) {
+    Copy-Item fyp-server/.env.example fyp-server/.env
+}
+```
+
+启动 MySQL 和 Redis，参照 [环境变量示例](fyp-server/.env.example) 编辑 `fyp-server/.env`。启动脚本和数据脚本优先使用进程中已设置的同名环境变量。运行数据库命令前请核对目标主机和库名。
+
+| 配置 | 说明 |
+| --- | --- |
+| `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DB`、`MYSQL_USER`、`MYSQL_PASSWORD` | 默认连接本机 3306 端口的 `gaokao` 库，按实际情况填写账号和密码。 |
+| `REDIS_HOST`、`REDIS_PORT` | 默认连接 `127.0.0.1:6379`。 |
+| `INTERNAL_TOKEN`、`JWT_SECRET` | 网关与业务服务使用相同的内部令牌。生产环境为这两项分别设置不同的随机值，每项至少 32 字节。 |
+| `ADMIN_INIT_EMAIL`、`ADMIN_INIT_PASSWORD` | 首次创建管理员时使用。首次部署请使用自己的邮箱和至少 12 位的独立密码。 |
+| `DEEPSEEK_API_KEY` | 不使用 AI 时清空示例中的占位值，前端会隐藏 AI 入口。 |
+
+原始数据集、数据库备份、`.env`、构建产物和本机临时文件不纳入 Git。
+
+### 2. 准备数据库
+
+**新建数据库**
+
+使用以下命令初始化表结构和系统参数。脚本会创建不存在的数据库，发现库中已有表时会停止。
+
+```powershell
+python -X utf8 scripts/init_database.py
+```
+
+将 Arrow 数据集放在仓库的 `gaokao/` 目录，或用 `GAOKAO_DATA_DIR` 指定数据根目录。确认 MySQL 支持 `LOAD DATA LOCAL INFILE` 后执行导入。
+
+```powershell
+python -X utf8 scripts/import_data.py
+```
+
+导入脚本跳过已有数据的明细表，对招生计划去重，并在同一事务中按导入内容更新专业统计、筛选选项、数据覆盖记录和版本。只导入部分数据时可用 `--only` 指定类型，例如 `--only university,ranking`。
+
+**使用已有数据库**
+
+若已具备当前表结构和数据，可直接启动。升级旧版本时，先预览缺失的字段和表。
+
+```powershell
+python -X utf8 scripts/migrate_service_upgrade.py
+```
+
+核对预览并备份后，给上面的命令加 `--apply` 执行升级，补齐数据版本和覆盖记录。只有确认历史全量包和广东增补数据与项目一致时才加 `--original-dataset`。使用自备数据时省略该选项，未核验的覆盖范围会标记为未知。
+
+> **请勿在已有库直接执行 `db/schema.sql` 或 `db/schema_biz.sql`，两者都包含删表语句。**
+
+<details>
+<summary>数据清洗、广东增补与筛选项维护</summary>
+
+- 项目原始的 2022–2025 年一分一段数据可先运行 `python -X utf8 scripts/clean_score_ranking.py` 预览。确认校验通过后，加 `--apply --skip-api` 去重、校正累计人数并保留原表和数据副本。脚本含原始数据集专用校验，建议在导入广东增补数据前执行。
+- 广东 2026 年数据需要额外安装 `pdfplumber`。[广东普通类导入脚本](scripts/import_gd2026.py)处理分段表、控制线及投档线。[深圳大学导入脚本](scripts/import_2026_major_szu.py)需要用 `--pdf` 指定自行下载的招生公告附件。两个脚本均默认预览，加 `--apply` 写入。
+- 用 `python -X utf8 scripts/repair_ranking_filters.py` 预览缺失的分数段下限和广东 2026 年录取筛选选项，确认后加 `--apply` 修复。
+- 如需单独重建专业统计或筛选选项，可分别运行 `python scripts/refresh_major_stats.py` 和 `python scripts/refresh_filter_options.py`。
+
+</details>
+
+### 3. 启动并体验
+
+以下命令启动网关、四个业务服务和 Vite 前端，其中数据服务运行两个实例。首次使用 Nacos 服务发现且未设置 `NACOS_ADDR` 时，[启动脚本](scripts/start-dev.ps1) 会下载并校验 Nacos，再启动带身份认证的本地注册中心。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/start-dev.ps1 -Nacos -SecondData
+```
+
+- **单实例**运行时省略 `-SecondData`。保留该参数时，第二个数据服务实例监听 8182 端口。
+- **静态路由**适合不使用注册中心的本地环境。省略 `-Nacos` 和 `-SecondData`，并确保 `SPRING_PROFILES_ACTIVE` 未启用 `nacos`。
+- **重启服务**时在命令末尾加 `-Restart`，适用于切换注册模式或更新后端配置。单个模块可用 [restart-service.ps1](fyp-server/restart-service.ps1) 重启。升级到新版会话格式后请重新登录。
+
+打开 [高考志愿罗盘](http://127.0.0.1:5173/)。已导入历史全量数据时，可以游客身份进入「智能推荐」，选择广东、2025 年、物理类，填入分数或位次，点击「生成推荐」。如页面无法加载数据，可先查看 [网关健康状态](http://127.0.0.1:8080/actuator/health)，再按 [微服务运行与验收](docs/cloud-verification.md) 核对服务注册和路由。
+
+## 邮箱登录与演示账号
+
+考生、家长和管理员均使用邮箱和密码登录。用户服务仅在库中没有管理员时创建初始管理员。新库需另行注册考生和家长，注册时选择角色并填写邮箱、验证码和密码。系统自动生成展示用户名，登录后可在顶部导航中修改。用户名需唯一，可用 2–20 个汉字、英文字母、数字或下划线。改名不影响登录邮箱、密码和当前会话。
+
+### 注册与找回密码
+
+默认关闭邮件和模拟验证码。如需真实发信，在 `fyp-server/.env` 中配置 QQ 邮箱 SMTP，保存后重启 `user-service`。
+
+```dotenv
+MAIL_ENABLED=true
+CAPTCHA_MOCK=false
+MAIL_HOST=smtp.qq.com
+MAIL_PORT=465
+MAIL_USERNAME=你的QQ邮箱@qq.com
+MAIL_AUTH_CODE=你的QQ邮箱SMTP授权码
+MAIL_FROM=你的QQ邮箱@qq.com
+```
+
+`MAIL_AUTH_CODE` 使用邮箱开启 SMTP 后生成的授权码。注册和找回密码均使用 6 位邮箱验证码。找回密码接口 `POST /api/user/auth/reset-password` 接收 `email`、`code` 和 `newPassword`。
+
+仅在本机隔离测试时，可同时设置 `SPRING_PROFILES_ACTIVE=local`、`CAPTCHA_MOCK=true` 和 `MAIL_ENABLED=false` 模拟发码。此模式要求仅启用 `local` 配置，启动时请省略 `-Nacos` 和 `-SecondData`。对外联调请使用真实邮箱。
+
+### 本机演示库
+
+以下是测试脚本使用的样例凭据，实际密码以演示库为准。示例邮箱无法接收真实验证码。
+
+| 角色 | 登录邮箱 | 演示密码 |
 |---|---|---|
-| 考生 | `stu001` | `654321` |
-| 家长 | `par001` / `par002` | `123456` |
-| 管理员 | `admin` | `admin123` |
+| 考生 | `stu001@example.com` | `654321` |
+| 家长 | `par001@example.com` / `par002@example.com` | `123456` |
+| 管理员 | `admin@example.com` | `admin123` |
 
-游客无需登录即可浏览院校/专业/录取/一分一段；推荐可体验，加入方案等写操作会提示登录。
+旧库中已绑定真实邮箱的用户继续使用原邮箱登录。缺失邮箱的真实用户需核实归属后按用户 ID 补齐。旧版 `sys_user.phone` 列的清理独立于增量升级，迁移到邮箱登录后应先备份并确认不再需要该列。
 
-## 数据说明
+仅在本机演示库中，可运行 `python -X utf8 scripts/migrate_demo_emails.py` 预览空邮箱和旧版 `@example.invalid` 地址的迁移结果，核对后加 `--apply` 写入。演示邮箱按迁移时的用户名生成，之后改名不会改变邮箱。
 
-- 历史数据覆盖 2022–2025 年。
-- 2026 年已补充广东省一分一段、控制线和本科批院校专业组投档线；并从深圳大学官方招生网补充 2026 广东分专业录取 145 行（物理 105 / 历史 40），其他学校 2026 专业级数据仍需逐校补充。
-- 概率内核支持 `EASIEST/HARDEST/MEDIAN` 三种院校专业门槛聚合策略，可在 `sys_config.model.aggregate.strategy` 配置；默认 EASIEST。
-- 分享码 30 天有效；登录/推荐/公共数据接口在网关限流。
-- 大型原始数据集、数据库备份、`.env`、构建产物和本机临时文件不纳入 Git。
-- 西藏暂无一分一段数据；2021 年及以前没有源数据。
+## AI 志愿助手
 
-## 测试
+如需启用 DeepSeek 或其他兼容 OpenAI 接口的模型服务，在 `fyp-server/.env` 中填写 `DEEPSEEK_API_KEY`，按需设置 `AI_BASE_URL`（默认 `https://api.deepseek.com/v1`）和 `AI_MODEL`（默认 `deepseek-chat`），然后重启 `recommend-service`。
 
-```text
+- 在「智能推荐」用一句话描述需求，确认解析出的筛选条件后生成推荐，也可以让 AI 解读本次结果。
+- 在「方案评估」使用「AI 体检」查看风险提示和调整建议。AI 不修改方案，位次和概率由推荐服务计算。
+
+使用这些功能时，系统会按用途向模型服务发送需求描述、筛选条件、成绩、偏好或志愿摘要。后端会尝试遮蔽常见个人信息，但无法识别所有自由文本，请勿输入真实姓名、联系方式或证件号码。
+
+## 项目结构
+
+前端使用 Vue 3、Vite 6、Element Plus、Pinia、Vue Router 和 ECharts。后端基于 Java 17、Spring Boot 3.4、Spring Cloud Gateway、Spring Security 和 MyBatis-Plus，使用 MySQL 8 存储业务数据，Redis 管理登录状态、验证码和限流计数。启用 Nacos 后，网关通过 Spring Cloud LoadBalancer 在服务实例间分发请求。
+
+| 模块 | 默认端口 | 职责 |
+| --- | ---: | --- |
+| [fyp-web](fyp-web/) | 5173 | 前端页面，开发环境将 API 请求转发至网关 |
+| [gaokao-gateway](fyp-server/gaokao-gateway/) | 8080 | 统一路由、JWT 鉴权与限流 |
+| [user-service](fyp-server/user-service/) | 8081 | 邮箱登录、考生档案、家长绑定、用户管理 |
+| [data-service](fyp-server/data-service/) | 8082 | 院校、专业、录取数据、一分一段、数据覆盖范围和公共查询缓存 |
+| [recommend-service](fyp-server/recommend-service/) | 8083 | 推荐、概率评估、志愿方案、AI 助手和 PDFBox 导出 |
+| [analysis-service](fyp-server/analysis-service/) | 8084 | 数据统计、趋势分析、数据覆盖与导入状态、参数配置、公告和专业统计重建 |
+
+后端共用代码位于 [gaokao-common](fyp-server/gaokao-common/)。[db](db/) 存放表结构和初始化参数，[scripts](scripts/) 存放启动、数据维护与验收脚本，[docs](docs/) 存放项目说明和测试记录。
+
+## 测试与构建
+
+### 本地回归测试
+
+以下测试无需启动后端。Playwright 会在 15173 端口启动测试前端并模拟 API 响应。Windows 默认使用 Edge，其他平台可先在 `fyp-web/` 下执行 `npx playwright install chromium`。
+
+```powershell
+mvn -f fyp-server/pom.xml test
+python -X utf8 scripts/test_data_repairs.py -v
+npm --prefix fyp-web test
+```
+
+### 集成验收
+
+集成脚本依赖已启动的服务、历史数据和演示账号，部分脚本会提交方案、修改档案或更新系统参数。请在独立测试环境执行。涉及临时注册的测试需在用户服务和测试进程中同时启用本地模拟发码。
+
+模块 4–10、广东数据和模型策略测试可通过 `BASE_URL` 指向独立网关。`test_ai.py` 和 `ui_smoke.mjs` 使用本机 8080 端口，请在运行前核对地址。
+
+测试脚本可通过 `DEMO_STUDENT_EMAIL`、`DEMO_PARENT_EMAIL`、`DEMO_OTHER_PARENT_EMAIL`、`DEMO_ADMIN_EMAIL` 及各自对应的 `_PASSWORD` 环境变量覆盖样例凭据。
+
+<details>
+<summary>接口与浏览器验收命令</summary>
+
+```powershell
 python scripts/test_module4.py
 python scripts/test_module5.py
 python scripts/test_module6.py
@@ -118,17 +209,20 @@ python scripts/test_ai.py
 node scripts/ui_smoke.mjs
 ```
 
-AI 功能验收（需要先配置 DeepSeek Key）：
-- 推荐页：输入一句话 → 确认条件 → 生成推荐 → 生成 AI 解读；
-- 方案评估页：点击“AI 体检”，检查问题/依据/建议是否来自当前方案数据；
-- 未配置 Key 时：AI 入口隐藏，原表单、推荐和方案评估不受影响。
+未配置 AI 密钥时，`test_ai.py` 会跳过 AI 验收。`ui_smoke.mjs` 依赖运行中的开发前端和本机 Edge。
 
-更多说明见 [docs/项目说明.md](docs/项目说明.md)。
+</details>
 
-## 个人文稿
+### 生产构建
 
-论文、毕业设计相关文稿默认不纳入公开仓库；如需提交，需先确认内容和公开范围。
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-prod.ps1
+```
 
-## License
+构建脚本跳过后端测试，在各服务模块的 `target/` 下生成 JAR，并将前端构建到 `fyp-web/dist/`。部署时将 `/api/` 请求转发至网关。
 
-见 [LICENSE](LICENSE)。
+更多资料见 [项目说明](docs/项目说明.md)、[微服务运行与验收](docs/cloud-verification.md)、[回归记录](docs/FYP-regression.md) 和 [JMeter 测试报告](docs/jmeter_report.md)。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。
