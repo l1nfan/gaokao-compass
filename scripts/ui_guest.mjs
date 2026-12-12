@@ -10,7 +10,7 @@ const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
 const API = 'http://127.0.0.1:8080'
 const DEBUG_PORT = 9228
-const OUT_DIR = path.resolve('.workbuddy/tmp/ui')
+const OUT_DIR = path.resolve('.work/tmp/ui')
 const PROFILE = (process.env.TEMP || '.') + '\\dsh-edge-guest'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

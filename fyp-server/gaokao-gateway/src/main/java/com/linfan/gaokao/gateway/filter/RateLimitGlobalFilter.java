@@ -71,7 +71,8 @@ public class RateLimitGlobalFilter implements GlobalFilter, Ordered {
                 || "/api/user/auth/reset-password".equals(path))) {
             return new Rule("auth", 20);
         }
-        if (HttpMethod.POST.equals(method) && "/api/recommend/recommendation".equals(path)) {
+        if (HttpMethod.POST.equals(method) && ("/api/recommend/recommendation".equals(path)
+                || "/api/recommend/simulation".equals(path))) {
             return new Rule("recommend", 30);
         }
         if (path.startsWith("/api/recommend/ai/")) {

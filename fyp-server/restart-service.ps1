@@ -14,7 +14,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $jarDir = Join-Path $root "$Module\target\cloud"
-$runDir = Join-Path (Split-Path -Parent $root) ".workbuddy\tmp\services\$Module-$Port"
+$runDir = Join-Path (Split-Path -Parent $root) ".work\tmp\services\$Module-$Port"
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 $jarPath = Join-Path $runDir "$Module.jar"
 

@@ -9,7 +9,7 @@ const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
 const API = 'http://127.0.0.1:8080'
 const DEBUG_PORT = 9226
-const OUT_DIR = path.resolve('.workbuddy/tmp/ui')
+const OUT_DIR = path.resolve('.work/tmp/ui')
 const PROFILE = (process.env.TEMP || '.') + '\\dsh-edge-new-features'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -188,7 +188,7 @@ async function main() {
     return true
   })()`)
   await sleep(500)
-  const downloadDir = path.resolve('.workbuddy/tmp/downloads')
+  const downloadDir = path.resolve('.work/tmp/downloads')
   fs.rmSync(downloadDir, { recursive: true, force: true })
   fs.mkdirSync(downloadDir, { recursive: true })
   let downloadConfigured = false

@@ -3,7 +3,7 @@
 param([switch]$Nacos, [switch]$SecondData, [switch]$Restart)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
-$LogDir = Join-Path $Root '.workbuddy\tmp\runlogs'
+$LogDir = Join-Path $Root '.work\tmp\runlogs'
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 
 function Test-Port([int]$Port) {
@@ -71,7 +71,7 @@ $services = @(
     @{ Module = 'analysis-service'; Port = 8084; Health = '/api/analysis/ping' },
     @{ Module = 'gaokao-gateway'; Port = 8080; Health = '/actuator/health' }
 )
-$restart = Join-Path $Root 'fyp-server\restart-service.ps1'
+$restartScript = Join-Path $Root 'fyp-server\restart-service.ps1'
 if ($SecondData) {
     $services += @{ Module = 'data-service'; Port = 8182; Health = '/api/data/ping' }
 }
@@ -91,7 +91,7 @@ if ($pending.Count -gt 0) {
     if ($LASTEXITCODE -ne 0) { throw '后端构建失败，原服务保持运行' }
     foreach ($svc in $pending) {
         Write-Host "启动 $($svc.Module) 端口 $($svc.Port)"
-        & $restart -Module $svc.Module -Port $svc.Port -HealthPath $svc.Health -SkipBuild
+        & $restartScript -Module $svc.Module -Port $svc.Port -HealthPath $svc.Health -SkipBuild
     }
 }
 
@@ -126,6 +126,6 @@ foreach ($c in $checks) {
 if ($ok) {
     Write-Host "`n项目已就绪：http://127.0.0.1:5173/" -ForegroundColor Green
 } else {
-    Write-Host "`n部分服务未就绪，请查看 .workbuddy/tmp/runlogs 或服务日志。" -ForegroundColor Yellow
+    Write-Host "`n部分服务未就绪，请查看 .work/tmp/runlogs 或服务日志。" -ForegroundColor Yellow
     exit 1
 }

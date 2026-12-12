@@ -47,7 +47,7 @@ check("本人方案 PDF 返回 200", status == 200, status)
 check("Content-Type 为 application/pdf", (ctype or "").startswith("application/pdf"), ctype)
 check("PDF 文件头正确", data[:5] == b"%PDF-", data[:8])
 check("PDF 文件大小合理", len(data) > 10000, f"{len(data)} bytes")
-out = os.path.join(".workbuddy", "tmp", "plan-export-sample.pdf")
+out = os.path.join(".work", "tmp", "plan-export-sample.pdf")
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with open(out, "wb") as f:
     f.write(data)

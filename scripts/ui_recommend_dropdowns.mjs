@@ -1,4 +1,4 @@
-// 验证智能推荐页的下拉菜单（专业倾向/院校倾向/批次/选科要求）是否有选项
+// 验证智能推荐页的下拉菜单（专业倾向/院校倾向/批次/考生选科）是否有选项
 // 用法：node scripts/ui_recommend_dropdowns.mjs
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -9,7 +9,7 @@ const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const WEB = 'http://127.0.0.1:5173'
 const API = 'http://127.0.0.1:8080'
 const DEBUG_PORT = 9225
-const OUT_DIR = path.resolve('.workbuddy/tmp/ui')
+const OUT_DIR = path.resolve('.work/tmp/ui')
 const PROFILE = (process.env.TEMP || '.') + '\\dsh-edge-recommend-options'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -116,7 +116,7 @@ async function main() {
     ['专业倾向', '专业倾向'],
     ['院校倾向', '院校倾向'],
     ['批次', '批次'],
-    ['选科要求', '选科要求']
+    ['考生选科', '考生选科']
   ]) {
     // 先关闭其他下拉，避免干扰
     await evalJs(cdp, `document.body.click()`)
@@ -150,7 +150,7 @@ async function main() {
 
   result.screenshot = screenshot
   console.log(JSON.stringify(result, null, 2))
-  const ok = ['专业倾向', '院校倾向', '批次', '选科要求'].every((k) => result[k].opened && result[k].optionCount > 0)
+  const ok = ['专业倾向', '院校倾向', '批次', '考生选科'].every((k) => result[k].opened && result[k].optionCount > 0)
   if (!ok) process.exitCode = 1
 }
 

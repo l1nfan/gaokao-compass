@@ -1,7 +1,7 @@
 # Managed development registry. Only this PowerShell session inherits connection settings.
 param([ValidateRange(1024,64534)][int]$Port=8848)
 $ErrorActionPreference='Stop'
-$dir = Join-Path (Split-Path -Parent $PSScriptRoot) '.workbuddy\cloud'
+$dir = Join-Path (Split-Path -Parent $PSScriptRoot) '.work\cloud'
 $nacos = Join-Path $dir 'nacos'
 $jar = Join-Path $nacos 'target\nacos-server.jar'
 $secret = Join-Path $dir 'registry.local'

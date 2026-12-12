@@ -230,6 +230,6 @@ r = call("GET", "/api/data/university/page?page=1&size=1", stu)
 if ok(r):
     pass
 
-with open(r"D:\Dev\FYP\.workbuddy\tmp\diagnose_findings.json", "w", encoding="utf-8") as f:
+with open(r"D:\Dev\FYP\.work\tmp\diagnose_findings.json", "w", encoding="utf-8") as f:
     json.dump(findings, f, ensure_ascii=False, indent=1)
-print("\n已完成，findings 保存到 .workbuddy/tmp/diagnose_findings.json")
+print("\n已完成，findings 保存到 .work/tmp/diagnose_findings.json")

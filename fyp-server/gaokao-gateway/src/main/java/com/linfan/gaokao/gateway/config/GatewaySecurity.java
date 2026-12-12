@@ -26,7 +26,8 @@ import java.nio.charset.StandardCharsets;
 public class GatewaySecurity {
     public record Identity(String id, String role, String jti) {}
     private static final String[] GUEST_POST = {
-            "/api/recommend/recommendation", "/api/recommend/ai/intent", "/api/recommend/ai/explain"
+            "/api/recommend/recommendation", "/api/recommend/simulation",
+            "/api/recommend/ai/intent", "/api/recommend/ai/explain"
     };
     private static final ServerWebExchangeMatcher PUBLIC = ServerWebExchangeMatchers.matchers(
             ServerWebExchangeMatchers.pathMatchers(HttpMethod.OPTIONS, "/**"),

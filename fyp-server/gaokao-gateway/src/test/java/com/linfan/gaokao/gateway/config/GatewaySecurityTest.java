@@ -68,6 +68,9 @@ class GatewaySecurityTest {
                 .expectStatus().isOk().expectBody(String.class).isEqualTo("guest");
         client.post().uri("/api/recommend/recommendation").exchange()
                 .expectStatus().isOk().expectBody(String.class).isEqualTo("guest");
+        client.post().uri("/api/recommend/simulation").exchange()
+                .expectStatus().isOk().expectBody(String.class).isEqualTo("guest");
+        client.get().uri("/api/recommend/simulation").exchange().expectStatus().isUnauthorized();
         client.post().uri("/api/data/major/page").exchange().expectStatus().isUnauthorized();
         client.get().uri("/api/recommend/plan").exchange().expectStatus().isUnauthorized()
                 .expectBody().jsonPath("$.code").isEqualTo(401);

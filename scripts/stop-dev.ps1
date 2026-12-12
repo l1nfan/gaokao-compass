@@ -5,7 +5,7 @@ param(
     [Parameter(ParameterSetName='Services')][switch]$IncludeNacos
 )
 $ErrorActionPreference = 'Stop'
-$managed = Join-Path (Split-Path -Parent $PSScriptRoot) '.workbuddy'
+$managed = Join-Path (Split-Path -Parent $PSScriptRoot) '.work'
 $services = Join-Path $managed 'tmp\services'
 $registry = Join-Path $managed 'cloud\nacos\target\nacos-server.jar'
 foreach ($instance in Get-CimInstance Win32_Process -Filter "Name='java.exe'") {
