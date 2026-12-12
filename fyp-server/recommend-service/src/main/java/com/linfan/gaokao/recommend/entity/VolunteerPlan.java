@@ -1,6 +1,8 @@
 package com.linfan.gaokao.recommend.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
@@ -19,16 +21,29 @@ public class VolunteerPlan {
     private String province;
     private Integer examYear;
     private String category;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer score;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer rankNo;
     /** DRAFT 草稿 / CONFIRMED 已确认（仅考生可确认） */
     private String status;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;
     /** 只读分享码（为空表示未分享） */
     private String shareCode;
     private LocalDateTime shareCreatedAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String subjectChoice;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long studentUserId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String modelVersion;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String dataVersion;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private LocalDateTime evaluatedAt;
 
     public Long getId() {
         return id;
@@ -141,4 +156,19 @@ public class VolunteerPlan {
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
     }
+
+    public String getSubjectChoice() { return subjectChoice; }
+    public void setSubjectChoice(String subjectChoice) { this.subjectChoice = subjectChoice; }
+
+    public Long getStudentUserId() { return studentUserId; }
+    public void setStudentUserId(Long studentUserId) { this.studentUserId = studentUserId; }
+
+    public String getModelVersion() { return modelVersion; }
+    public void setModelVersion(String modelVersion) { this.modelVersion = modelVersion; }
+
+    public String getDataVersion() { return dataVersion; }
+    public void setDataVersion(String dataVersion) { this.dataVersion = dataVersion; }
+
+    public LocalDateTime getEvaluatedAt() { return evaluatedAt; }
+    public void setEvaluatedAt(LocalDateTime evaluatedAt) { this.evaluatedAt = evaluatedAt; }
 }

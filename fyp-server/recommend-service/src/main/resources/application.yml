@@ -1,15 +1,12 @@
 server:
-  address: 127.0.0.1
+  address: ${SERVICE_BIND_IP:127.0.0.1}
   port: 8083
 
 spring:
+  config:
+    import: classpath:fyp-cloud.yml
   application:
     name: recommend-service
-  cloud:
-    nacos:
-      discovery:
-        enabled: false
-        server-addr: 127.0.0.1:8848
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:gaokao}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false

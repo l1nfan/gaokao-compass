@@ -11,211 +11,181 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
-/**
- * 录取概率评估服务（模块7）。
- *
- * 流程：考生分数/位次 → 目标院校专业近三年录取门槛 → 位次法 + 线差法 → 综合概率 + 冲稳保分档。
- */
 @Service
 public class ProbabilityService {
-
     private final ProbabilityDataMapper dataMapper;
     private final RankConverter rankConverter;
-    private final LineDiffCalculator lineDiffCalculator;
-    private final ModelConfigService modelConfigService;
+    private final LineDiffCalculator calculator;
+    private final ModelConfigService modelConfig;
+    private record CacheKey(String province, int year, String category, String strategy, String version) {}
+    private record Cached(long timestamp, CompletableFuture<AdmissionCatalog> future) {}
+    // 每个索引含当年计划与前三年历史，仅保留最近使用的 4 个范围。相同键并发只加载一遍。
+    private final Map<CacheKey, Cached> cache = new LinkedHashMap<>(8, 0.75f, true);
 
     public ProbabilityService(ProbabilityDataMapper dataMapper, RankConverter rankConverter,
-                              LineDiffCalculator lineDiffCalculator, ModelConfigService modelConfigService) {
+                              LineDiffCalculator calculator, ModelConfigService modelConfig) {
         this.dataMapper = dataMapper;
         this.rankConverter = rankConverter;
-        this.lineDiffCalculator = lineDiffCalculator;
-        this.modelConfigService = modelConfigService;
+        this.calculator = calculator;
+        this.modelConfig = modelConfig;
     }
 
-    /**
-     * 单个院校专业的录取概率评估。
-     */
-    public Map<String, Object> evaluate(ProbabilityRequest request) {
-        if (request == null) {
-            throw new BizException("请求参数不能为空");
+    ModelConfigService.Settings settings() { return modelConfig.settings(); }
+
+    AdmissionCatalog catalog(String province, int year, String category, ModelConfigService.Settings settings) {
+        if (year < 2022 || year > 2035) throw new BizException("高考年份不合法");
+        var key = new CacheKey(province, year, category, settings.aggregateStrategy(), settings.dataVersion());
+        Cached entry;
+        boolean load = false;
+        synchronized (cache) {
+            long now = System.currentTimeMillis();
+            entry = cache.get(key);
+            if (entry == null || (entry.future.isDone() && now - entry.timestamp >= settings.cacheTtlMs())) {
+                entry = new Cached(now, new CompletableFuture<>());
+                cache.put(key, entry);
+                if (cache.size() > 4) cache.remove(cache.keySet().iterator().next());
+                load = true;
+            }
         }
+        if (load) {
+            try {
+                entry.future.complete(loadCatalog(province, year, category, settings.aggregateStrategy()));
+            } catch (RuntimeException | Error ex) {
+                entry.future.completeExceptionally(ex);
+                synchronized (cache) { cache.remove(key, entry); }
+                throw ex;
+            }
+        }
+        try {
+            return entry.future.join();
+        } catch (CompletionException ex) {
+            if (ex.getCause() instanceof RuntimeException cause) throw cause;
+            throw ex;
+        }
+    }
+
+    private AdmissionCatalog loadCatalog(String province, int year, String category, String strategy) {
+        var plans = dataMapper.selectPlans(province, category, year);
+        String coverage = dataMapper.planCoverage(province, category, year);
+        if (plans.isEmpty() && dataMapper.countCategory(province, category) == 0) {
+            var available = dataMapper.selectCategories(province, year - 1);
+            throw new BizException("该省份没有「" + category + "」科类的录取数据"
+                    + (available.isEmpty() ? "" : "，可用科类为" + String.join("、", available)));
+        }
+        var categories = CategoryMapping.withAliases(category);
+        List<Map<String, Object>> scores = new ArrayList<>();
+        for (int i = year - 3; i < year; i++) {
+            var rows = dataMapper.selectYearTargets(province, categories, i);
+            // 同年度已有目标科类时，不混入另一科类的数据。
+            boolean exact = rows.stream().anyMatch(row -> category.equals(row.get("category")));
+            for (var row : rows) {
+                if (!exact || category.equals(row.get("category"))) scores.add(row);
+            }
+        }
+        return new AdmissionCatalog(plans, scores, coverage, category, strategy, year, calculator,
+                calculator.controlLineMap(province, category, year - 3, year));
+    }
+
+    public Map<String, Object> evaluate(ProbabilityRequest request) {
+        if (request == null) throw new BizException("请求参数不能为空");
         String province = requireText(request.getProvince(), "请选择考生省份");
         String category = requireText(request.getCategory(), "请选择科类");
-        if (request.getExamYear() == null) {
-            throw new BizException("请选择高考年份");
-        }
-        String schoolName = requireText(request.getSchoolName(), "请选择目标院校");
-        String majorName = requireText(request.getMajorName(), "请选择目标专业");
-        int examYear = request.getExamYear();
-        // 该省不存在该科类时直接给出可用科类提示，避免误用旧科类别名
-        if (dataMapper.countCategory(province, category) == 0) {
-            List<String> available = dataMapper.selectCategories(province, examYear);
-            String hint = (available == null || available.isEmpty()) ? ""
-                    : "；可用科类：" + String.join("、", available);
-            throw new BizException("该省份没有「" + category + "」科类的录取数据" + hint);
-        }
-
-        // 1. 考生位次/分数
-        Integer candidateRank = request.getRank();
-        Integer candidateScore = request.getScore();
-        if (candidateRank == null && candidateScore == null) {
-            throw new BizException("请提供考生分数或位次");
-        }
-        if (candidateRank == null) {
-            candidateRank = rankConverter.rankByScore(province, examYear, category, candidateScore);
-            if (candidateRank == null) {
-                throw new BizException("未找到该分数在 " + examYear + " 年的一分一段数据，请检查省份/科类/分数"
-                        + "（西藏等少数省份暂未提供一分一段表，暂无法评估）");
-            }
-        }
-        if (candidateScore == null) {
-            candidateScore = rankConverter.scoreValueByRank(province, examYear, category, candidateRank);
-        }
-
-        Map<String, Object> result = new LinkedHashMap<>();
+        if (request.getExamYear() == null) throw new BizException("请选择高考年份");
+        int year = request.getExamYear();
+        requireText(request.getSchoolName(), "请选择目标院校");
+        requireText(request.getMajorName(), "请选择目标专业");
+        var grade = rankConverter.resolve(province, year, category, request.getScore(), request.getRank());
+        if (grade.rank() == null) throw new BizException("请提供有效位次，或填写有对应一分一段数据的分数");
+        var settings = settings();
+        var catalog = catalog(province, year, category, settings);
+        var result = evaluate(request, grade, catalog, settings);
         result.put("province", province);
         result.put("category", category);
-        result.put("examYear", examYear);
-        result.put("schoolName", schoolName);
-        result.put("majorName", majorName);
-        result.put("candidateRank", candidateRank);
-        result.put("candidateScore", candidateScore);
-
-        // 2. 近三年历史录取门槛（目标年之前 1~3 年）；改革过渡省份合并新旧科类
-        int fromYear = examYear - 3;
-        int toYear = examYear - 1;
-        List<String> historyCategories = CategoryMapping.withAliases(category);        List<Map<String, Object>> history = TargetAggregator.aggregateHistoryRows(
-                dataMapper.selectTargetHistory(province, historyCategories, schoolName, majorName,
-                        fromYear, toYear),
-                modelConfigService.settings().aggregateStrategy());
-        if (history.isEmpty()) {
-            result.put("available", false);
-            result.put("reason", "该院校专业在 " + fromYear + "~" + toYear + " 年没有可用的录取数据，暂无法评估");
-            return result;
-        }
-        boolean mappedHistory = history.stream()
-                .anyMatch(row -> row.get("category") != null && !category.equals(String.valueOf(row.get("category"))));
-        String mappingNote = mappedHistory ? CategoryMapping.mappingNote(category) : null;
-
-        List<Double> rankValues = new ArrayList<>();
-        List<Integer> rankYears = new ArrayList<>();
-        List<Double> lineDiffValues = new ArrayList<>();
-        List<Integer> lineDiffYears = new ArrayList<>();
-        List<Map<String, Object>> historyDetail = new ArrayList<>();
-        Map<String, Integer> controlLines = lineDiffCalculator.controlLineMap(
-                province, category, fromYear - 1, examYear);
-
-        String latestBatch = null;
-        int latestYear = 0;
-        Integer latestRank = null;
-        Integer latestLineDiff = null;
-        int latestLineDiffYear = 0;
-        for (Map<String, Object> row : history) {
-            Integer year = rankConverter.toInt(row.get("examYear"));
-            Integer minRank = rankConverter.toInt(row.get("minRank"));
-            Integer minScore = rankConverter.toInt(row.get("minScore"));
-            String batch = row.get("batch") == null ? null : String.valueOf(row.get("batch"));
-            if (year == null || minRank == null) {
-                continue;
-            }
-            rankYears.add(year);
-            rankValues.add(minRank.doubleValue());
-            Integer controlLine = lineDiffCalculator.find(controlLines, year, batch);
-            Integer diff = (controlLine == null || minScore == null) ? null : minScore - controlLine;
-            if (diff != null) {
-                lineDiffValues.add(diff.doubleValue());
-                lineDiffYears.add(year);
-                if (year > latestLineDiffYear) {
-                    latestLineDiffYear = year;
-                    latestLineDiff = diff;
-                }
-            }
-            Map<String, Object> detail = new LinkedHashMap<>();
-            detail.put("examYear", year);
-            detail.put("batch", batch);
-            detail.put("minScore", minScore);
-            detail.put("minRank", minRank);
-            detail.put("controlLine", controlLine);
-            detail.put("lineDiff", diff);
-            historyDetail.add(detail);
-            if (year > latestYear) {
-                latestYear = year;
-                latestBatch = batch;
-                latestRank = minRank;
-            }
-        }
-        if (rankValues.isEmpty() || latestRank == null) {
-            result.put("available", false);
-            result.put("reason", "历史录取位次数据不足，暂无法评估");
-            return result;
-        }
-        result.put("history", historyDetail);
-        result.put("batch", latestBatch);
-
-        // 3. 位次法：以最近一年录取门槛位次为基准（回测表明该基准优于加权均值/线性外推），
-        //    历史波动率作为正态分布标准差。
-        ProbabilityModel.WeightedStats rankStats = ProbabilityModel.weightedStats(rankValues, rankYears, examYear);
-        double sigmaRank = ProbabilityModel.sigmaRankFloor(rankStats, 0.05, 50.0);
-        double predictedRank = latestRank;
-        double pRank = ProbabilityModel.rankProbability(candidateRank, predictedRank, sigmaRank);
-
-        // 4. 线差法：以最近一年线差为基准，加上目标年批次线得到预测门槛分。
-        Double pLine = null;
-        Integer predictedLineDiff = null;
-        Integer predictedCutoffScore = null;
-        Double sigmaScore = null;
-        if (!lineDiffValues.isEmpty() && latestBatch != null && latestLineDiff != null) {
-            ProbabilityModel.WeightedStats diffStats =
-                    ProbabilityModel.weightedStats(lineDiffValues, lineDiffYears, examYear);
-            Integer targetControlLine = lineDiffCalculator.find(controlLines, examYear, latestBatch);
-            if (targetControlLine == null) {
-                // 目标年份控制线尚未公布（如预测未来年份）时，用最近一年控制线近似
-                targetControlLine = lineDiffCalculator.find(controlLines, latestYear, latestBatch);
-            }
-            if (targetControlLine != null) {
-                predictedLineDiff = latestLineDiff;
-                predictedCutoffScore = targetControlLine + predictedLineDiff;
-                sigmaScore = ProbabilityModel.sigmaScoreFloor(diffStats, 6.0);
-                if (candidateScore != null) {
-                    pLine = ProbabilityModel.scoreProbability(candidateScore, predictedCutoffScore, sigmaScore);
-                }
-            }
-        }
-
-        double probability;
-        ModelConfigService.Settings settings = modelConfigService.settings();
-        probability = ProbabilityModel.combine(pRank, pLine, settings.weightRank(), settings.weightLine());
-        result.put("available", true);
-        result.put("probability", round3(probability));
-        result.put("probabilityPercent", Math.round(probability * 1000) / 10.0);
-        result.put("bucket", ProbabilityModel.bucket(probability, settings.thresholdBao(), settings.thresholdWen()));
-        result.put("pRank", round3(pRank));
-        result.put("pLine", pLine == null ? null : round3(pLine));
-        result.put("predictedRank", Math.round(predictedRank));
-        result.put("predictedRankSource", latestYear);
-        result.put("rankSigma", Math.round(sigmaRank));
-        result.put("predictedLineDiff", predictedLineDiff);
-        result.put("predictedCutoffScore", predictedCutoffScore);
-        result.put("scoreSigma", sigmaScore == null ? null : Math.round(sigmaScore * 10) / 10.0);
-        result.put("rankSamples", rankStats.getN());
-        result.put("model", "位次法(基准=最近一年门槛,权重" + settings.weightRank()
-                + ") + 线差法(基准=最近一年线差,权重" + settings.weightLine() + ")");
-        if (mappingNote != null) {
-            result.put("historyMappingNote", mappingNote);
-        }
-        result.put("note", "概率基于近三年录取波动与正态近似，仅供参考");
+        result.put("examYear", year);
+        result.put("candidateRank", grade.rank());
+        result.put("candidateScore", grade.score());
+        result.put("model", "位次法权重 " + settings.weightRank() + "，线差法权重 " + settings.weightLine());
+        result.put("modelVersion", settings.modelVersion());
+        result.put("dataVersion", settings.dataVersion());
+        result.put("note", "模型估计仅供参考，报考资格和招生计划需结合当年公布的章程核实");
+        if (catalog.mappedHistory) result.put("historyMappingNote", CategoryMapping.mappingNote(category));
         return result;
     }
 
-    private double round3(double v) {
-        return Math.round(v * 1000) / 1000.0;
+    Map<String, Object> evaluate(ProbabilityRequest request, RankConverter.ScoreRank grade,
+                                 AdmissionCatalog catalog, ModelConfigService.Settings settings) {
+        var matches = catalog.find(request);
+        // 同组、同代码、同选科的多个培养方向可给出标明范围的组内估计，不替用户挑选某个方向。
+        if (matches.size() > 1 && matches.stream().allMatch(t -> t.group().equals(matches.get(0).group())
+                && t.text("schoolCode").equals(matches.get(0).text("schoolCode"))
+                && t.text("majorCode").equals(matches.get(0).text("majorCode"))
+                && t.text("enrollType").equals(matches.get(0).text("enrollType"))
+                && t.text("subjectRequirement").equals(matches.get(0).text("subjectRequirement")))) {
+            var target = matches.get(0);
+            var eligibility = target.eligibility(request.getCategory(), request.getSubjectChoice(), null);
+            if (!"MISMATCH".equals(eligibility.status())) {
+                eligibility = new Eligibility("UNKNOWN", "同组包含多个培养方向，请核对具体项目和资格要求");
+            }
+            var summary = assess(target, eligibility, grade, catalog, settings, true);
+            summary.remove("majorNote");
+            summary.remove("planCount");
+            summary.remove("tuition");
+            summary.put("historyScope", target.scope() + "（未指定方向）");
+            return summary;
+        }
+        if (matches.size() != 1) {
+            Map<String, Object> missing = new LinkedHashMap<>();
+            missing.put("schoolName", request.getSchoolName());
+            missing.put("majorName", request.getMajorName());
+            missing.put("available", false);
+            missing.put("referenceOnly", catalog.referenceOnly);
+            String reason = !matches.isEmpty() ? "有多个招生项目，请补充批次、专业组、专业代码或项目方向"
+                    : catalog.referenceOnly ? "没有匹配的历史录取记录" : "当年已收录的招生计划中未匹配到该项目";
+            missing.put("eligibility", "UNKNOWN");
+            missing.put("eligibilityNote", reason);
+            missing.put("reason", reason);
+            return missing;
+        }
+        var target = matches.get(0);
+        var eligibility = target.eligibility(request.getCategory(), request.getSubjectChoice(), null);
+        return assess(target, eligibility, grade, catalog, settings, true);
+    }
+
+    Map<String, Object> assess(AdmissionCatalog.Target target, Eligibility eligibility,
+                               RankConverter.ScoreRank grade, AdmissionCatalog catalog,
+                               ModelConfigService.Settings settings, boolean details) {
+        Map<String, Object> result = new LinkedHashMap<>(target.row());
+        result.put("eligibility", eligibility.status());
+        result.put("eligibilityNote", eligibility.note());
+        result.put("historyScope", target.scope());
+        result.put("referenceOnly", target.referenceOnly());
+        result.put("planCoverage", catalog.coverage);
+        result.put("available", false);
+        if ("MISMATCH".equals(eligibility.status())) {
+            result.put("reason", eligibility.note());
+        } else if (Eligibility.restricted(target.group().program().project())) {
+            String note = target.group().program().project() + "有单独的报考条件，请核验资格";
+            result.put("reason", note);
+            result.put("eligibility", "UNKNOWN");
+            result.put("eligibilityNote", note);
+        } else if (grade.rank() == null) {
+            result.put("reason", "缺少有效位次");
+        } else {
+            var model = target.model();
+            if (model == null) {
+                result.put("reason", "近三年可比的录取记录不足两年");
+            } else {
+                model.describe(result, model.predict(grade.rank(), grade.score(), settings), details);
+            }
+        }
+        return result;
     }
 
     private String requireText(String value, String message) {
-        if (!StringUtils.hasText(value)) {
-            throw new BizException(message);
-        }
+        if (!StringUtils.hasText(value)) throw new BizException(message);
         return value.trim();
     }
 }

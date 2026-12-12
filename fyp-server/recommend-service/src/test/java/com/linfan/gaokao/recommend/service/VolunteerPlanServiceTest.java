@@ -1,0 +1,261 @@
+package com.linfan.gaokao.recommend.service;
+
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linfan.gaokao.common.BizException;
+import com.linfan.gaokao.common.UserContext;
+import com.linfan.gaokao.recommend.dto.ItemRequest;
+import com.linfan.gaokao.recommend.dto.PlanRequest;
+import com.linfan.gaokao.recommend.dto.RecommendRequest;
+import com.linfan.gaokao.recommend.dto.SortRequest;
+import com.linfan.gaokao.recommend.entity.VolunteerItem;
+import com.linfan.gaokao.recommend.mapper.VolunteerPlanMapper;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mybatis.spring.annotation.MapperScan;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.context.jdbc.SqlConfig;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+
+import javax.sql.DataSource;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@SpringJUnitConfig
+@Sql(scripts = "/plan-fixture.sql", config = @SqlConfig(encoding = "UTF-8"))
+class VolunteerPlanServiceTest {
+    @Configuration
+    @EnableTransactionManagement
+    @MapperScan(basePackageClasses = VolunteerPlanMapper.class)
+    @Import({VolunteerPlanService.class, RecommendationService.class, ProbabilityService.class,
+            RankConverter.class, LineDiffCalculator.class, ModelConfigService.class, PlanPdfService.class})
+    static class Config {
+        @Bean
+        DataSource dataSource() {
+            JdbcDataSource db = new JdbcDataSource();
+            db.setURL("jdbc:h2:mem:plans;MODE=MySQL;DATABASE_TO_UPPER=FALSE;DB_CLOSE_DELAY=-1");
+            return db;
+        }
+
+        @Bean
+        SqlSessionFactory sqlSessionFactory(DataSource db) throws Exception {
+            MybatisSqlSessionFactoryBean factory = new MybatisSqlSessionFactoryBean();
+            factory.setDataSource(db);
+            return factory.getObject();
+        }
+
+        @Bean
+        DataSourceTransactionManager transactionManager(DataSource db) {
+            return new DataSourceTransactionManager(db);
+        }
+    }
+
+    @Autowired VolunteerPlanService plans;
+    @Autowired RecommendationService recommendations;
+    @Autowired RankConverter converter;
+    @Autowired DataSource db;
+    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+
+    @BeforeEach
+    void login() {
+        UserContext.set(new UserContext.LoginUser(1L, "STUDENT", "test"));
+    }
+
+    @AfterEach
+    void logout() {
+        UserContext.clear();
+    }
+
+    @Test
+    void keepsBothEndsOfTieAndCorrectsContradictoryRanks() {
+        for (int rank : List.of(29982, 30000, 30891)) {
+            assertThat(converter.resolve("广东", 2026, "物理类", 600, rank).rank()).isEqualTo(rank);
+        }
+        for (int rank : List.of(29981, 30892)) {
+            assertThat(converter.resolve("广东", 2026, "物理类", 600, rank).rank()).isEqualTo(30891);
+        }
+        assertThat(converter.resolve("广东", 2027, "物理类", 600, 30000))
+                .isEqualTo(new RankConverter.ScoreRank(600, 30000));
+    }
+
+    @Test
+    void recommendationsDoNotMixProfileAndRequestGrades() {
+        RecommendRequest request = new RecommendRequest();
+        assertThat(candidate(request)).containsEntry("score", 600).containsEntry("rank", 30000);
+        request.setScore(500);
+        assertThat(candidate(request)).containsEntry("score", 500).containsEntry("rank", 181455);
+        request.setRank(30000);
+        assertThat(candidate(request)).containsEntry("rank", 181455);
+        request.setScore(null);
+        request.setRank(181000);
+        assertThat(candidate(request)).containsEntry("score", 500).containsEntry("rank", 181000);
+    }
+
+    @Test
+    void changedScopeDoesNotReuseProfileGrades() {
+        RecommendRequest request = new RecommendRequest();
+        request.setExamYear(2025);
+        assertThatThrownBy(() -> recommendations.recommend(request)).isInstanceOf(BizException.class)
+                .hasMessageContaining("分数/位次");
+    }
+
+    @Test
+    void planPreservesExactRankAcrossRecalculationAndSubmission() {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        assertThat(plans.recompute(id)).containsEntry("rankNo", 30000);
+        PlanRequest rename = new PlanRequest();
+        rename.setName("改名");
+        assertThat(plans.update(id, rename)).containsEntry("rankNo", 30000);
+        assertThat(plans.submit(id)).containsEntry("rankNo", 30000).containsEntry("status", "CONFIRMED");
+        assertThatThrownBy(() -> plans.update(id, rename)).isInstanceOf(BizException.class);
+    }
+
+    @Test
+    void singleGradeUpdatesAndExplicitClearsArePersisted() throws Exception {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        plans.update(id, json.readValue("{\"score\":500}", PlanRequest.class));
+        assertThat(plans.detail(id)).containsEntry("rankNo", 181455);
+        plans.update(id, json.readValue("{\"rankNo\":30000}", PlanRequest.class));
+        assertThat(plans.detail(id)).containsEntry("score", 600).containsEntry("rankNo", 30000);
+        plans.update(id, json.readValue("{\"score\":null,\"rankNo\":null}", PlanRequest.class));
+        assertThat(plans.detail(id)).containsEntry("score", null).containsEntry("rankNo", null);
+        assertThat(firstItem(id).getProbability()).isNull();
+    }
+
+    @Test
+    void gradesAreValidatedAgainstPersistedProvince() {
+        long id = createPlan();
+        PlanRequest change = new PlanRequest();
+        change.setScore(800);
+        assertThatThrownBy(() -> plans.update(id, change)).isInstanceOf(BizException.class);
+        change.setProvince("海南");
+        change.setCategory("综合");
+        assertThat(plans.update(id, change)).containsEntry("score", 800).containsEntry("rankNo", null);
+    }
+
+    @Test
+    void unavailableMajorErasesStoredAssessmentAndCsvFields() {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        VolunteerItem before = firstItem(id);
+        assertThat(before.getProbability()).isNotNull();
+        plans.updateItem(id, before.getId(), item("无历史专业"));
+        VolunteerItem after = firstItem(id);
+        assertThat(after.getProbability()).isNull();
+        assertThat(after.getBucket()).isNull();
+        assertThat(after.getPredictedRank()).isNull();
+        assertThat(((Map<?, ?>) plans.assessment(id).get("gradient")).get("unknown")).isEqualTo(1);
+        assertThat(plans.exportCsv(id)).doesNotContain("%").contains("无历史专业");
+    }
+
+    @Test
+    void serializedShareOmitsPrivateNotesAndIdentifiers() throws Exception {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        String code = (String) plans.createShare(id).get("shareCode");
+        UserContext.clear();
+        String response = json.writeValueAsString(plans.sharedPlan(code));
+        assertThat(response).contains("数学", "probability").doesNotContain(
+                "仅自己可见", "remark", "userId", "planId", "createdAt", "updatedAt", "\"id\"");
+    }
+
+    @Test
+    void failureOnSecondItemRollsBackPlanAndFirstItem() throws Exception {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        plans.createItem(id, item("统计学"));
+        var before = firstItem(id).getProbability();
+        new JdbcTemplate(db).execute("ALTER TABLE volunteer_item ADD CONSTRAINT require_last_probability "
+                + "CHECK (sort_order <> 2 OR probability IS NOT NULL)");
+        PlanRequest clear = json.readValue("{\"score\":null,\"rankNo\":null}", PlanRequest.class);
+        assertThatThrownBy(() -> plans.update(id, clear)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(plans.detail(id)).containsEntry("score", 600).containsEntry("rankNo", 30000);
+        assertThat(firstItem(id).getProbability()).isEqualByComparingTo(before);
+    }
+
+    @Test
+    void failedReorderRestoresOriginalPositions() {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        long first = firstItem(id).getId();
+        plans.createItem(id, item("统计学"));
+        JdbcTemplate jdbc = new JdbcTemplate(db);
+        long second = jdbc.queryForObject("SELECT id FROM volunteer_item WHERE sort_order = 2", Long.class);
+        jdbc.execute("ALTER TABLE volunteer_item ADD CONSTRAINT fixed_first "
+                + "CHECK (major_name <> '数学' OR sort_order = 1)");
+        SortRequest reverse = new SortRequest();
+        reverse.setItemIds(List.of(second, first));
+        assertThatThrownBy(() -> plans.reorder(id, reverse)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(jdbc.queryForList("SELECT sort_order FROM volunteer_item ORDER BY id", Integer.class))
+                .containsExactly(1, 2);
+    }
+
+    @Test
+    void failedCopyLeavesNeitherAnEmptyPlanNorPartialItems() {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        plans.createItem(id, item("统计学"));
+        JdbcTemplate jdbc = new JdbcTemplate(db);
+        jdbc.execute("ALTER TABLE volunteer_item ADD CONSTRAINT reject_copied_second "
+                + "CHECK (sort_order <> 2 OR plan_id = " + id + ")");
+        assertThatThrownBy(() -> plans.duplicate(id)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(plans.list()).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM volunteer_item", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void failedDeletionKeepsExistingItems() {
+        long id = createPlan();
+        plans.createItem(id, item("数学"));
+        JdbcTemplate jdbc = new JdbcTemplate(db);
+        jdbc.execute("CREATE TABLE protected_plan (plan_id BIGINT REFERENCES volunteer_plan(id))");
+        jdbc.update("INSERT INTO protected_plan VALUES (?)", id);
+        assertThatThrownBy(() -> plans.delete(id)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(firstItem(id).getMajorName()).isEqualTo("数学");
+    }
+
+    private long createPlan() {
+        PlanRequest request = new PlanRequest();
+        request.setName("测试方案");
+        request.setProvince("广东");
+        request.setCategory("物理类");
+        request.setExamYear(2026);
+        request.setScore(600);
+        request.setRankNo(30000);
+        request.setRemark("方案仅自己可见");
+        return (long) plans.create(request).get("id");
+    }
+
+    private ItemRequest item(String major) {
+        ItemRequest request = new ItemRequest();
+        request.setSchoolName("测试大学");
+        request.setMajorName(major);
+        request.setRemark("志愿仅自己可见");
+        return request;
+    }
+
+    private VolunteerItem firstItem(long id) {
+        return (VolunteerItem) ((List<?>) plans.detail(id).get("items")).get(0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> candidate(RecommendRequest request) {
+        return (Map<String, Object>) recommendations.recommend(request).get("candidate");
+    }
+}

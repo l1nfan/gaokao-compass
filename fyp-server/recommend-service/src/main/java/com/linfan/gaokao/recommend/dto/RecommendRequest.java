@@ -35,6 +35,12 @@ public class RecommendRequest {
     private Boolean excludeSpecial;
     /** 每档返回数量 */
     private Integer limitPerLayer;
+    @jakarta.validation.constraints.Size(max = 64, message = "选科组合过长")
+    private String subjectChoice;
+    private Long studentUserId;
+    private Integer maxTuition;
+    private Boolean usePreferences;
+    private String enrollType;
 
     public String getProvince() {
         return province;
@@ -147,4 +153,19 @@ public class RecommendRequest {
     public void setLimitPerLayer(Integer limitPerLayer) {
         this.limitPerLayer = limitPerLayer;
     }
+
+    public String getSubjectChoice() { return subjectChoice; }
+    public void setSubjectChoice(String subjectChoice) { this.subjectChoice = subjectChoice; }
+
+    public Long getStudentUserId() { return studentUserId; }
+    public void setStudentUserId(Long studentUserId) { this.studentUserId = studentUserId; }
+
+    public Integer getMaxTuition() { return maxTuition; }
+    public void setMaxTuition(Integer maxTuition) { this.maxTuition = maxTuition; }
+
+    public Boolean getUsePreferences() { return usePreferences; }
+    public void setUsePreferences(Boolean usePreferences) { this.usePreferences = usePreferences; }
+
+    public String getEnrollType() { return enrollType; }
+    public void setEnrollType(String enrollType) { this.enrollType = enrollType; }
 }

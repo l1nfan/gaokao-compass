@@ -1,6 +1,8 @@
 package com.linfan.gaokao.recommend.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
@@ -19,20 +21,45 @@ public class VolunteerItem {
     /** 志愿顺序，从 1 开始 */
     private Integer sortOrder;
     private String schoolName;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String schoolCode;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String majorName;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String majorGroup;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String batch;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String subjectRequirement;
     /** 最近一次评估的录取概率 0~1 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal probability;
     /** 冲 / 稳 / 保 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String bucket;
     /** 预测录取门槛位次 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer predictedRank;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String majorCode;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String enrollType;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String majorNote;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String eligibility;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String eligibilityNote;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Boolean referenceOnly;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String historyScope;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String evaluationReason;
 
     public Long getId() {
         return id;
@@ -153,4 +180,28 @@ public class VolunteerItem {
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
     }
+
+    public String getMajorCode() { return majorCode; }
+    public void setMajorCode(String majorCode) { this.majorCode = majorCode; }
+
+    public String getEnrollType() { return enrollType; }
+    public void setEnrollType(String enrollType) { this.enrollType = enrollType; }
+
+    public String getMajorNote() { return majorNote; }
+    public void setMajorNote(String majorNote) { this.majorNote = majorNote; }
+
+    public String getEligibility() { return eligibility; }
+    public void setEligibility(String eligibility) { this.eligibility = eligibility; }
+
+    public String getEligibilityNote() { return eligibilityNote; }
+    public void setEligibilityNote(String eligibilityNote) { this.eligibilityNote = eligibilityNote; }
+
+    public Boolean getReferenceOnly() { return referenceOnly; }
+    public void setReferenceOnly(Boolean referenceOnly) { this.referenceOnly = referenceOnly; }
+
+    public String getHistoryScope() { return historyScope; }
+    public void setHistoryScope(String historyScope) { this.historyScope = historyScope; }
+
+    public String getEvaluationReason() { return evaluationReason; }
+    public void setEvaluationReason(String evaluationReason) { this.evaluationReason = evaluationReason; }
 }

@@ -2,6 +2,7 @@ package com.linfan.gaokao.recommend.service;
 
 import com.linfan.gaokao.common.BizException;
 import com.linfan.gaokao.common.CategoryMapping;
+import com.linfan.gaokao.common.ScoreLimits;
 import com.linfan.gaokao.recommend.mapper.ProbabilityDataMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -24,18 +25,40 @@ public class RankConverter {
         this.dataMapper = dataMapper;
     }
 
+    public record ScoreRank(Integer score, Integer rank) {}
+
     /**
-     * 分数 -> 位次（返回累计人数，即位次区间下限）。
-     * 新高考改革过渡省份当前科类无数据时，按旧科类（物理类↔理科、历史类↔文科）回退。
+     * 同分段内保留实际位次。分数与位次冲突时按分数重算，未公布一分一段时保留手动输入。
      */
-    public Integer rankByScore(String province, Integer examYear, String category, int score) {
-        for (String cat : CategoryMapping.withAliases(category)) {
-            Map<String, Object> row = dataMapper.selectScoreToRank(province, examYear, cat, score);
-            if (row != null) {
-                return toInt(row.get("rankNo"));
-            }
+    public ScoreRank resolve(String province, Integer year, String category, Integer score, Integer rank) {
+        ScoreLimits.validate(province, score);
+        if (rank != null && rank < 1) {
+            throw new BizException("位次应大于等于 1");
         }
-        return null;
+        if (year == null || !StringUtils.hasText(province) || !StringUtils.hasText(category)) {
+            return new ScoreRank(score, rank);
+        }
+        if (score == null) {
+            return new ScoreRank(rank == null ? null : scoreValueByRank(province, year, category, rank), rank);
+        }
+        for (String cat : CategoryMapping.withAliases(category)) {
+            Map<String, Object> row = dataMapper.selectScoreToRank(province, year, cat, score);
+            if (row == null) {
+                continue;
+            }
+            Integer end = toInt(row.get("rankNo"));
+            Integer count = toInt(row.get("segmentCount"));
+            if (end == null) {
+                continue;
+            }
+            boolean inRange = rank != null && count != null && rank <= end && rank > end - count;
+            return new ScoreRank(score, inRange ? rank : end);
+        }
+        return new ScoreRank(score, rank);
+    }
+
+    public Integer rankByScore(String province, Integer examYear, String category, int score) {
+        return resolve(province, examYear, category, score, null).rank();
     }
 
     /**

@@ -3,6 +3,7 @@ package com.linfan.gaokao.recommend.ai;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linfan.gaokao.common.BizException;
+import com.linfan.gaokao.common.ScoreLimits;
 import com.linfan.gaokao.common.UserContext;
 import com.linfan.gaokao.recommend.dto.AiIntentRequest;
 import com.linfan.gaokao.recommend.dto.RecommendRequest;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -43,7 +45,7 @@ public class AiService {
             schoolProvince, batch, subjectRequirement, is985, is211, excludeSpecial,
             limitPerLayer, recognized, unsupported, reply。
             规则：
-            1. 未提及的字段输出 null（score/rank/excludeSpecial 可保留当前表单值）。
+            1. 未提及的字段输出 null，特别是 score 和 rank，不要照抄表单中的旧分数或位次。
             2. 不要编造分数、位次；用户说“位次3万”时 rank=30000。
             3. 用户说“省内/本省”时，schoolProvince 等于 province。
             4. 专业只输出一个最具代表性的关键词；多个专业写入 unsupported 说明“暂只支持一个专业倾向”。
@@ -58,6 +60,7 @@ public class AiService {
             你必须只输出一个 JSON 对象，不要输出 Markdown。
             JSON 字段：summary（一段总结）, positioning（考生定位说明）, layerInsights（数组，每项 {label, insight}）,
             suggestions（数组，每项 {title, detail}）, dataNotes（字符串数组）, disclaimer。
+            仅有历史参考、资格待核验或待评估的项目不得描述为当年已确认可报。
             summary 必须说明冲稳保数量和主要限制；layerInsights 按冲/稳/保解释；
             suggestions 给 2~4 条可执行调整建议；dataNotes 只能引用 JSON 中出现的 baseYear；
             disclaimer 必须包含“不保证录取、仅供参考”。
@@ -72,6 +75,7 @@ public class AiService {
             JSON 字段：summary（一段总体判断）, findings（数组，每项 {level, title, evidence, advice}）,
             nextSteps（字符串数组）, disclaimer。
             level 只能是“高/中/低”；findings 优先指出保底不足、梯度异常、无效/未评估志愿、选科风险；
+            覆盖率只表示已评估志愿的占比，不得估算整套方案录取概率。
             evidence 必须引用 JSON 中的数字或字段；nextSteps 给用户可执行动作；
             disclaimer 必须包含“AI 体检仅供参考，不保证录取”。
             面向考生和家长输出自然语言，禁止提及 JSON、字段名、prompt、系统内部结构或内部记录数。
@@ -95,7 +99,7 @@ public class AiService {
         status.put("enabled", deepSeekClient.isConfigured());
         status.put("provider", "DeepSeek");
         status.put("model", deepSeekClient.model());
-        status.put("privacy", "仅发送省份、分数、位次、科类与偏好，不发送姓名、手机号和账号信息");
+        status.put("privacy", "AI 功能会发送需求描述、筛选条件或志愿摘要。系统会尝试遮蔽个人信息，请勿输入姓名、联系方式和证件号码。");
         return status;
     }
 
@@ -110,15 +114,31 @@ public class AiService {
         RecommendRequest current = request.getCurrent() == null ? new RecommendRequest() : request.getCurrent();
         try {
             Map<String, Object> currentMap = currentForm(current);
-            String userPrompt = "当前表单：\n" + objectMapper.writeValueAsString(currentMap)
-                    + "\n用户输入：\n" + text;
+            String userPrompt = "当前表单：\n" + AiPrivacy.json(objectMapper, currentMap)
+                    + "\n用户输入：\n" + AiPrivacy.redact(text);
             JsonNode json = readJsonObject(deepSeekClient.completeJson(INTENT_SYSTEM, userPrompt));
 
             String province = normalizeProvince(firstText(json, "province"), current.getProvince());
             String category = normalizeCategory(firstText(json, "category"), current.getCategory());
             Integer examYear = normalizeYear(intValue(json, "examYear"), current.getExamYear());
-            Integer score = normalizeScore(intValue(json, "score"), current.getScore());
-            Integer rank = normalizeRank(intValue(json, "rank"), current.getRank());
+            Integer score = intValue(json, "score");
+            Integer rank = intValue(json, "rank");
+            boolean scopeChanged = !Objects.equals(province, current.getProvince())
+                    || !Objects.equals(category, current.getCategory())
+                    || !Objects.equals(examYear, current.getExamYear());
+            boolean newScore = score != null && !score.equals(current.getScore());
+            boolean newRank = rank != null && !rank.equals(current.getRank());
+            // 模型可能重复表单里的旧值。变更成绩后只保留本次指定的新依据，由服务端换算另一项。
+            if (!newRank) {
+                rank = scopeChanged || newScore ? null : current.getRank();
+            }
+            if (!newScore) {
+                score = newRank ? null : current.getScore();
+            }
+            ScoreLimits.validate(province, score);
+            if (rank != null && rank <= 0) {
+                throw new BizException("位次应大于等于 1");
+            }
             String majorKeyword = firstText(json, "majorKeyword");
             if (!StringUtils.hasText(majorKeyword)) {
                 majorKeyword = current.getMajorKeyword();
@@ -195,7 +215,7 @@ public class AiService {
         Map<String, Object> recommendation = recommendationService.recommend(request);
         Map<String, Object> context = compactRecommendation(recommendation);
         try {
-            String userPrompt = "推荐结果 JSON：\n" + objectMapper.writeValueAsString(context);
+            String userPrompt = "推荐结果 JSON：\n" + AiPrivacy.json(objectMapper, context);
             JsonNode json = readJsonObject(deepSeekClient.completeJson(EXPLAIN_SYSTEM, userPrompt));
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("summary", fallbackText(textValue(json, "summary"),
@@ -223,7 +243,7 @@ public class AiService {
         Map<String, Object> assessment = volunteerPlanService.assessment(planId);
         Map<String, Object> context = compactAssessment(assessment);
         try {
-            String userPrompt = "方案体检 JSON：\n" + objectMapper.writeValueAsString(context);
+            String userPrompt = "方案体检 JSON：\n" + AiPrivacy.json(objectMapper, context);
             JsonNode json = readJsonObject(deepSeekClient.completeJson(AUDIT_SYSTEM, userPrompt));
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("summary", fallbackText(textValue(json, "summary"), "当前方案已生成结构化体检结果。"));
@@ -262,9 +282,17 @@ public class AiService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> compactRecommendation(Map<String, Object> recommendation) {
         Map<String, Object> context = new LinkedHashMap<>();
-        context.put("candidate", recommendation.get("candidate"));
+        if (recommendation.get("candidate") instanceof Map<?, ?> candidate) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            for (String key : List.of("province", "category", "examYear", "score", "rank")) {
+                summary.put(key, candidate.get(key));
+            }
+            context.put("candidate", summary);
+        }
         context.put("filters", recommendation.get("filters"));
         context.put("candidatePool", recommendation.get("candidatePool"));
+        context.put("referenceOnly", recommendation.get("referenceOnly"));
+        context.put("pendingCount", recommendation.get("pendingCount"));
         context.put("matchedCount", recommendation.get("matchedCount"));
         context.put("limitPerLayer", recommendation.get("limitPerLayer"));
         context.put("historyMappingNote", recommendation.get("historyMappingNote"));
@@ -274,7 +302,7 @@ public class AiService {
         LinkedHashSet<Integer> years = new LinkedHashSet<>();
         Object rawLayers = recommendation.get("layers");
         if (rawLayers instanceof Map<?, ?> rawMap) {
-            for (String layer : List.of("chong", "wen", "bao")) {
+            for (String layer : List.of("chong", "wen", "bao", "pending")) {
                 Object layerObject = rawMap.get(layer);
                 if (!(layerObject instanceof Map<?, ?> layerMap)) {
                     continue;
@@ -287,6 +315,10 @@ public class AiService {
                     for (Object itemObject : items.stream().limit(3).toList()) {
                         if (itemObject instanceof Map<?, ?> item) {
                             Map<String, Object> compact = new LinkedHashMap<>();
+                            compact.put("majorGroup", item.get("majorGroup"));
+                            compact.put("enrollType", item.get("enrollType"));
+                            compact.put("eligibility", item.get("eligibility"));
+                            compact.put("reason", item.get("reason"));
                             compact.put("schoolName", item.get("schoolName"));
                             compact.put("majorName", item.get("majorName"));
                             compact.put("batch", item.get("batch"));
@@ -316,7 +348,6 @@ public class AiService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> compactAssessment(Map<String, Object> assessment) {
         Map<String, Object> context = new LinkedHashMap<>();
-        context.put("planId", assessment.get("planId"));
         context.put("province", assessment.get("province"));
         context.put("examYear", assessment.get("examYear"));
         context.put("category", assessment.get("category"));
@@ -340,6 +371,9 @@ public class AiService {
                 }
                 Map<String, Object> compact = new LinkedHashMap<>();
                 compact.put("sortOrder", item.get("sortOrder"));
+                compact.put("majorGroup", item.get("majorGroup"));
+                compact.put("eligibility", item.get("eligibility"));
+                compact.put("referenceOnly", item.get("referenceOnly"));
                 compact.put("schoolName", item.get("schoolName"));
                 compact.put("majorName", item.get("majorName"));
                 compact.put("batch", item.get("batch"));
@@ -579,16 +613,6 @@ public class AiService {
     private Integer normalizeYear(Integer value, Integer current) {
         int year = value == null ? (current == null ? 2025 : current) : value;
         return Math.max(2022, Math.min(2026, year));
-    }
-
-    private Integer normalizeScore(Integer value, Integer current) {
-        int score = value == null ? (current == null ? 0 : current) : value;
-        return score <= 0 ? null : Math.min(750, score);
-    }
-
-    private Integer normalizeRank(Integer value, Integer current) {
-        int rank = value == null ? (current == null ? 0 : current) : value;
-        return rank <= 0 ? null : rank;
     }
 
     private Integer normalizeBinary(Integer value, Integer current) {

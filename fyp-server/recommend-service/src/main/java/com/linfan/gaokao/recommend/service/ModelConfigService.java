@@ -39,11 +39,16 @@ public class ModelConfigService {
      */
     public record Settings(double weightRank, double weightLine,
                            double thresholdBao, double thresholdWen,
-                           int defaultLimit, long cacheTtlMs, String aggregateStrategy) {
+                           int defaultLimit, long cacheTtlMs, String aggregateStrategy, String dataVersion) {
+        public String modelVersion() {
+            return "v2/" + aggregateStrategy + "/" + weightRank + "+" + weightLine
+                    + "/" + thresholdWen + "-" + thresholdBao;
+        }
+
         public static Settings defaults() {
             return new Settings(ProbabilityModel.WEIGHT_RANK, ProbabilityModel.WEIGHT_LINE,
                     ProbabilityModel.THRESHOLD_BAO, ProbabilityModel.THRESHOLD_WEN,
-                    6, 5 * 60 * 1000L, TargetAggregator.EASIEST);
+                    6, 5 * 60 * 1000L, TargetAggregator.EASIEST, "未标记");
         }
     }
 
@@ -95,14 +100,15 @@ public class ModelConfigService {
         long ttlSeconds = intValue(values.get("recommend.cache.ttl.seconds"),
                 (int) (d.cacheTtlMs() / 1000), 60, 3600);
         String aggregateStrategy = TargetAggregator.normalize(values.get("model.aggregate.strategy"));
+        String dataVersion = values.getOrDefault("data.version", "").trim();
         return new Settings(weightRank, weightLine, thresholdBao, thresholdWen, limit,
-                ttlSeconds * 1000L, aggregateStrategy);
+                ttlSeconds * 1000L, aggregateStrategy, dataVersion.isEmpty() ? "未标记" : dataVersion);
     }
 
     private double positiveDouble(String raw, double fallback) {
         try {
             double v = Double.parseDouble(raw == null ? "" : raw.trim());
-            return v >= 0 ? v : fallback;
+            return v >= 0 && v <= 1 ? v : fallback;
         } catch (Exception e) {
             return fallback;
         }

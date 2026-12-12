@@ -7,7 +7,9 @@ import com.linfan.gaokao.common.Constants;
 import com.linfan.gaokao.common.UserContext;
 import com.linfan.gaokao.recommend.dto.ItemRequest;
 import com.linfan.gaokao.recommend.dto.PlanRequest;
+import com.linfan.gaokao.recommend.dto.PlanContext;
 import com.linfan.gaokao.recommend.dto.ProbabilityRequest;
+import com.linfan.gaokao.recommend.dto.SharedItem;
 import com.linfan.gaokao.recommend.dto.SortRequest;
 import com.linfan.gaokao.recommend.entity.VolunteerItem;
 import com.linfan.gaokao.recommend.entity.VolunteerPlan;
@@ -15,6 +17,7 @@ import com.linfan.gaokao.recommend.mapper.ParentBindingMapper;
 import com.linfan.gaokao.recommend.mapper.VolunteerItemMapper;
 import com.linfan.gaokao.recommend.mapper.VolunteerPlanMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -26,6 +29,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -107,12 +111,15 @@ public class VolunteerPlanService {
         return map;
     }
 
+    @Transactional
     public Map<String, Object> create(PlanRequest request) {
         if (request == null || !StringUtils.hasText(request.getName())) {
             throw new BizException("方案名称不能为空");
         }
         VolunteerPlan plan = new VolunteerPlan();
         plan.setUserId(currentUserId());
+        applyStudent(plan, request);
+        plan.setSubjectChoice(trim(request.getSubjectChoice()));
         plan.setName(request.getName().trim());
         plan.setProvince(trim(request.getProvince()));
         plan.setExamYear(request.getExamYear());
@@ -123,11 +130,15 @@ public class VolunteerPlanService {
         plan.setRemark(trim(request.getRemark()));
         normalizeScoreRank(plan);
         planMapper.insert(plan);
+        if (request.getFirstItem() != null) {
+            return createItem(plan.getId(), request.getFirstItem());
+        }
         return detail(plan.getId());
     }
 
+    @Transactional
     public Map<String, Object> update(Long planId, PlanRequest request) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         ensureEditable(plan);
         if (request == null) {
             throw new BizException("参数不能为空");
@@ -138,6 +149,9 @@ public class VolunteerPlanService {
             }
             plan.setName(request.getName().trim());
         }
+        boolean scopeChanged = (request.getProvince() != null && !Objects.equals(trim(request.getProvince()), plan.getProvince()))
+                || (request.getExamYear() != null && !request.getExamYear().equals(plan.getExamYear()))
+                || (request.getCategory() != null && !Objects.equals(trim(request.getCategory()), plan.getCategory()));
         if (request.getProvince() != null) {
             plan.setProvince(trim(request.getProvince()));
         }
@@ -147,24 +161,28 @@ public class VolunteerPlanService {
         if (request.getCategory() != null) {
             plan.setCategory(trim(request.getCategory()));
         }
-        if (request.getScore() != null) {
-            plan.setScore(request.getScore());
+        applyStudent(plan, request);
+        if (request.getSubjectChoice() != null || scopeChanged) {
+            plan.setSubjectChoice(trim(request.getSubjectChoice()));
         }
-        if (request.getRankNo() != null) {
+        if (request.hasGrades()) {
+            plan.setScore(request.getScore());
             plan.setRankNo(request.getRankNo());
+        } else if (scopeChanged) {
+            plan.setRankNo(null);
         }
         if (request.getRemark() != null) {
             plan.setRemark(trim(request.getRemark()));
         }
         normalizeScoreRank(plan);
-        planMapper.updateById(plan);
         // 考生分数/省份等变化后，重新评估全部志愿
         recomputeItems(plan);
         return detail(planId);
     }
 
+    @Transactional
     public void delete(Long planId) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         if (STATUS_CONFIRMED.equals(plan.getStatus())) {
             throw new BizException("已确认的方案不可删除");
         }
@@ -173,16 +191,31 @@ public class VolunteerPlanService {
     }
 
     /**
-     * 考生确认提交正式志愿方案（家长无此权限）。
+     * 考生确认模拟志愿方案（家长无此权限）。
      */
+    @Transactional
     public Map<String, Object> submit(Long planId) {
         if (!Constants.ROLE_STUDENT.equals(UserContext.getRole())) {
-            throw new BizException("只有考生可以确认提交正式志愿方案");
+            throw new BizException("只有考生可以确认模拟志愿方案");
         }
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         ensureEditable(plan);
         if (listItems(planId).isEmpty()) {
-            throw new BizException("请先添加志愿项后再确认提交");
+            throw new BizException("请先添加志愿项后再确认模拟方案");
+        }
+        normalizeScoreRank(plan);
+        if (!completeScope(plan) || (plan.getScore() == null && plan.getRankNo() == null)) {
+            throw new BizException("请填写省份、年份、科类和成绩后再确认模拟方案");
+        }
+        var items = recomputeItems(plan);
+        for (var item : items) {
+            if (!StringUtils.hasText(item.getSchoolName()) || !StringUtils.hasText(item.getMajorName())
+                    || !StringUtils.hasText(item.getBatch())) {
+                throw new BizException("请补全第 " + item.getSortOrder() + " 项的院校、专业和批次");
+            }
+            if ("MISMATCH".equals(item.getEligibility())) {
+                throw new BizException("第 " + item.getSortOrder() + " 项选科不符合招生要求，请调整");
+            }
         }
         plan.setStatus(STATUS_CONFIRMED);
         planMapper.updateById(plan);
@@ -191,48 +224,46 @@ public class VolunteerPlanService {
 
     /* ===================== 志愿项 ===================== */
 
+    @Transactional
     public Map<String, Object> createItem(Long planId, ItemRequest request) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         ensureEditable(plan);
-        if (normalizeScoreRank(plan)) {
-            planMapper.updateById(plan);
-            // 分数/位次被校正后，既有志愿的概率也要按新口径重算，避免同一方案内口径分裂
-            recomputeItems(plan);
-        }
+        boolean changedGrades = normalizeScoreRank(plan);
+        verifyContext(plan, request == null ? null : request.getExpectedPlan());
         VolunteerItem item = new VolunteerItem();
         item.setPlanId(planId);
         fillItem(item, request);
+        evaluatePlan(plan, item, changedGrades);
         if (isDuplicateItem(planId, item, null)) {
             throw new BizException("该院校专业已在志愿表中，请勿重复添加");
         }
         item.setSortOrder(nextSortOrder(planId));
-        evaluate(plan, item);
         itemMapper.insert(item);
         return detail(planId);
     }
 
+    @Transactional
     public Map<String, Object> updateItem(Long planId, Long itemId, ItemRequest request) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         ensureEditable(plan);
-        if (normalizeScoreRank(plan)) {
-            planMapper.updateById(plan);
-            recomputeItems(plan);
-        }
+        boolean changedGrades = normalizeScoreRank(plan);
+        verifyContext(plan, request == null ? null : request.getExpectedPlan());
         VolunteerItem item = itemMapper.selectById(itemId);
         if (item == null || !planId.equals(item.getPlanId())) {
             throw new BizException("志愿项不存在");
         }
         fillItem(item, request);
+        evaluatePlan(plan, item, changedGrades);
         if (isDuplicateItem(planId, item, itemId)) {
             throw new BizException("该院校专业已在志愿表中，请勿重复添加");
         }
-        evaluate(plan, item);
         itemMapper.updateById(item);
         return detail(planId);
     }
 
+    @Transactional
     public Map<String, Object> deleteItem(Long planId, Long itemId) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         ensureEditable(plan);
         VolunteerItem item = itemMapper.selectById(itemId);
         if (item == null || !planId.equals(item.getPlanId())) {
@@ -246,8 +277,9 @@ public class VolunteerPlanService {
     /**
      * 调整志愿顺序（前端拖拽排序后提交完整 id 顺序）。
      */
+    @Transactional
     public Map<String, Object> reorder(Long planId, SortRequest request) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         ensureEditable(plan);
         List<VolunteerItem> items = listItems(planId);
         List<Long> itemIds = request == null ? null : request.getItemIds();
@@ -272,40 +304,24 @@ public class VolunteerPlanService {
     /**
      * 重新评估方案内全部志愿的录取概率（分数/位次变化后调用）。
      */
+    @Transactional
     public Map<String, Object> recompute(Long planId) {
-        VolunteerPlan plan = ownPlan(planId);
-        if (normalizeScoreRank(plan)) {
-            planMapper.updateById(plan);
-        }
+        VolunteerPlan plan = lockPlan(planId);
+        ensureEditable(plan);
+        normalizeScoreRank(plan);
         recomputeItems(plan);
         return detail(planId);
     }
 
-    /**
-     * 方案分数与位次必须同源：分数优先时按当年一分一段换算位次，只有位次时反推分数。
-     * 避免用户改了分数但位次仍保留旧值，导致加志愿时概率按旧位次计算而“失真”。
-     */
+    /** 与推荐、单项评估共用同一套成绩换算规则。 */
     private boolean normalizeScoreRank(VolunteerPlan plan) {
-        if (plan == null || !StringUtils.hasText(plan.getProvince())
-                || !StringUtils.hasText(plan.getCategory()) || plan.getExamYear() == null) {
-            return false;
-        }
-        if (plan.getScore() != null) {
-            Integer rank = rankConverter.rankByScore(plan.getProvince(), plan.getExamYear(),
-                    plan.getCategory(), plan.getScore());
-            if (rank != null && !rank.equals(plan.getRankNo())) {
-                plan.setRankNo(rank);
-                return true;
-            }
-        } else if (plan.getRankNo() != null) {
-            Integer score = rankConverter.scoreValueByRank(plan.getProvince(), plan.getExamYear(),
-                    plan.getCategory(), plan.getRankNo());
-            if (score != null && !score.equals(plan.getScore())) {
-                plan.setScore(score);
-                return true;
-            }
-        }
-        return false;
+        RankConverter.ScoreRank resolved = rankConverter.resolve(plan.getProvince(), plan.getExamYear(),
+                plan.getCategory(), plan.getScore(), plan.getRankNo());
+        boolean changed = !Objects.equals(resolved.score(), plan.getScore())
+                || !Objects.equals(resolved.rank(), plan.getRankNo());
+        plan.setScore(resolved.score());
+        plan.setRankNo(resolved.rank());
+        return changed;
     }
 
     /**
@@ -319,8 +335,9 @@ public class VolunteerPlanService {
     /**
      * 生成（或复用）方案只读分享码。分享内容只包含方案基本信息、志愿项与概率，不包含账号/联系方式。
      */
+    @Transactional
     public Map<String, Object> createShare(Long planId) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         boolean expired = isShareExpired(plan);
         if (!StringUtils.hasText(plan.getShareCode()) || expired) {
             plan.setShareCode(generateUniqueShareCode());
@@ -333,8 +350,9 @@ public class VolunteerPlanService {
     /**
      * 取消分享：分享码立即失效。
      */
+    @Transactional
     public void revokeShare(Long planId) {
-        VolunteerPlan plan = ownPlan(planId);
+        VolunteerPlan plan = lockPlan(planId);
         // MyBatis-Plus updateById 默认忽略 null 字段，这里用 UpdateWrapper 显式置空
         planMapper.update(null, new LambdaUpdateWrapper<VolunteerPlan>()
                 .eq(VolunteerPlan::getId, plan.getId())
@@ -344,7 +362,7 @@ public class VolunteerPlanService {
 
     /**
      * 公开的只读方案视图（无需登录，凭分享码访问）。
-     * 不返回所属用户、手机号等隐私信息。
+     * 不返回所属用户的 ID、用户名或邮箱。
      */
     public Map<String, Object> sharedPlan(String shareCode) {
         if (!StringUtils.hasText(shareCode)) {
@@ -358,7 +376,10 @@ public class VolunteerPlanService {
         if (isShareExpired(plan)) {
             throw new BizException("分享码已过期，请让方案所有者重新生成");
         }
-        Map<String, Object> assessment = buildAssessment(plan);
+        List<VolunteerItem> items = listItems(plan.getId());
+        Map<String, Object> assessment = buildAssessment(plan, items);
+        assessment.remove("planId");
+        assessment.put("items", items.stream().map(SharedItem::from).toList());
         assessment.put("shared", true);
         assessment.put("readOnly", true);
         assessment.put("shareCode", plan.getShareCode());
@@ -387,8 +408,9 @@ public class VolunteerPlanService {
     /**
      * 复制方案（含全部志愿项，生成一个新的草稿）；已确认方案也可复制用于调整。
      */
+    @Transactional
     public Map<String, Object> duplicate(Long planId) {
-        VolunteerPlan source = ownPlan(planId);
+        VolunteerPlan source = lockPlan(planId);
         VolunteerPlan copy = new VolunteerPlan();
         copy.setUserId(currentUserId());
         String name = source.getName() + "（副本）";
@@ -400,6 +422,11 @@ public class VolunteerPlanService {
         copy.setRankNo(source.getRankNo());
         copy.setStatus(STATUS_DRAFT);
         copy.setRemark(source.getRemark());
+        copy.setStudentUserId(source.getStudentUserId());
+        copy.setSubjectChoice(source.getSubjectChoice());
+        copy.setDataVersion(source.getDataVersion());
+        copy.setEvaluatedAt(source.getEvaluatedAt());
+        copy.setModelVersion(source.getModelVersion());
         planMapper.insert(copy);
         List<VolunteerItem> items = listItems(planId);
         for (VolunteerItem sourceItem : items) {
@@ -416,6 +443,14 @@ public class VolunteerPlanService {
             item.setBucket(sourceItem.getBucket());
             item.setPredictedRank(sourceItem.getPredictedRank());
             item.setRemark(sourceItem.getRemark());
+            item.setEligibility(sourceItem.getEligibility());
+            item.setEligibilityNote(sourceItem.getEligibilityNote());
+            item.setEvaluationReason(sourceItem.getEvaluationReason());
+            item.setReferenceOnly(sourceItem.getReferenceOnly());
+            item.setHistoryScope(sourceItem.getHistoryScope());
+            item.setMajorCode(sourceItem.getMajorCode());
+            item.setEnrollType(sourceItem.getEnrollType());
+            item.setMajorNote(sourceItem.getMajorNote());
             itemMapper.insert(item);
         }
         return detail(copy.getId());
@@ -466,51 +501,117 @@ public class VolunteerPlanService {
 
     /* ===================== 内部方法 ===================== */
 
-    private void recomputeItems(VolunteerPlan plan) {
-        List<VolunteerItem> items = listItems(plan.getId());
-        for (VolunteerItem item : items) {
-            evaluate(plan, item);
-            itemMapper.updateById(item);
+    private void applyStudent(VolunteerPlan plan, PlanRequest request) {
+        if (request.getStudentUserId() != null) {
+            if (plan.getStudentUserId() != null && !plan.getStudentUserId().equals(request.getStudentUserId())) {
+                throw new BizException("已选考生不能更换，请另建方案");
+            }
+            plan.setStudentUserId(request.getStudentUserId());
+        }
+        if (Constants.ROLE_PARENT.equals(UserContext.getRole()) || plan.getStudentUserId() != null) {
+            requireBoundStudent(plan.getStudentUserId());
         }
     }
 
-    /**
-     * 调用概率内核，填充志愿项的录取概率/分档/预测门槛位次。
-     * 信息不足（缺专业名、方案未填分数位次、历史数据不足）时保持为空，不阻塞填报流程。
-     */
-    private void evaluate(VolunteerPlan plan, VolunteerItem item) {
+    private void verifyContext(VolunteerPlan plan, PlanContext expected) {
+        if (Constants.ROLE_PARENT.equals(UserContext.getRole()) || plan.getStudentUserId() != null) {
+            requireBoundStudent(plan.getStudentUserId());
+        }
+        if (expected == null) return; // 手动编辑草稿无需推荐上下文
+        if (!Objects.equals(expected.province(), plan.getProvince())
+                || !Objects.equals(expected.category(), plan.getCategory())
+                || !Objects.equals(expected.examYear(), plan.getExamYear())
+                || !Objects.equals(expected.studentUserId(), plan.getStudentUserId())
+                || !Objects.equals(expected.score(), plan.getScore())
+                || !Objects.equals(expected.rankNo(), plan.getRankNo())
+                || !Eligibility.subjects(expected.subjectChoice()).equals(Eligibility.subjects(plan.getSubjectChoice()))) {
+            throw new BizException("草稿的考生、成绩或选科与推荐条件不一致，请刷新或新建方案");
+        }
+    }
+
+    private boolean completeScope(VolunteerPlan plan) {
+        return StringUtils.hasText(plan.getProvince()) && StringUtils.hasText(plan.getCategory()) && plan.getExamYear() != null;
+    }
+
+    /** 一个事务内使用同一份参数和数据版本，避免新增后旧志愿仍按不同版本计分。 */
+    private List<VolunteerItem> recomputeItems(VolunteerPlan plan) {
+        return evaluatePlan(plan, null, true);
+    }
+
+    private List<VolunteerItem> evaluatePlan(VolunteerPlan plan, VolunteerItem changed, boolean changedGrades) {
+        var settings = probabilityService.settings();
+        var grade = new RankConverter.ScoreRank(plan.getScore(), plan.getRankNo());
+        boolean refresh = changedGrades || !settings.modelVersion().equals(plan.getModelVersion())
+                || !settings.dataVersion().equals(plan.getDataVersion());
+        List<VolunteerItem> items = refresh ? listItems(plan.getId()) : List.of();
+        AdmissionCatalog catalog = null;
+        String reason = "请补全考试省份、年份和科类";
+        if ((changed != null || !items.isEmpty()) && completeScope(plan)) {
+            try {
+                catalog = probabilityService.catalog(plan.getProvince(), plan.getExamYear(), plan.getCategory(), settings);
+            } catch (BizException unavailable) {
+                reason = unavailable.getMessage();
+            }
+        }
+        for (var item : items) {
+            if (changed != null && Objects.equals(changed.getId(), item.getId())) continue;
+            evaluate(plan, item, grade, catalog, settings, reason);
+            itemMapper.updateById(item);
+        }
+        if (changed != null) evaluate(plan, changed, grade, catalog, settings, reason);
+        boolean evaluated = catalog != null && grade.rank() != null;
+        plan.setModelVersion(evaluated ? settings.modelVersion() : null);
+        plan.setDataVersion(evaluated ? settings.dataVersion() : null);
+        plan.setEvaluatedAt(evaluated ? LocalDateTime.now() : null);
+        planMapper.updateById(plan);
+        return items;
+    }
+
+    private void evaluate(VolunteerPlan plan, VolunteerItem item, RankConverter.ScoreRank grade,
+                          AdmissionCatalog catalog, ModelConfigService.Settings settings, String reason) {
         item.setProbability(null);
         item.setBucket(null);
         item.setPredictedRank(null);
-        if (!StringUtils.hasText(item.getMajorName()) || !StringUtils.hasText(plan.getProvince())
-                || !StringUtils.hasText(plan.getCategory()) || plan.getExamYear() == null
-                || (plan.getScore() == null && plan.getRankNo() == null)) {
+        item.setReferenceOnly(null);
+        item.setHistoryScope(null);
+        item.setEligibility("UNKNOWN");
+        item.setEligibilityNote(null);
+        if (catalog == null || !StringUtils.hasText(item.getMajorName())) {
+            item.setEvaluationReason(catalog == null ? reason : "请补全专业");
             return;
         }
         ProbabilityRequest request = new ProbabilityRequest();
-        request.setProvince(plan.getProvince());
         request.setCategory(plan.getCategory());
         request.setExamYear(plan.getExamYear());
-        request.setScore(plan.getScore());
-        request.setRank(plan.getRankNo());
+        request.setSubjectChoice(plan.getSubjectChoice());
         request.setSchoolName(item.getSchoolName());
+        request.setSchoolCode(item.getSchoolCode());
         request.setMajorName(item.getMajorName());
-        try {
-            Map<String, Object> result = probabilityService.evaluate(request);
-            if (Boolean.TRUE.equals(result.get("available"))) {
-                Object probability = result.get("probability");
-                if (probability instanceof Number) {
-                    item.setProbability(BigDecimal.valueOf(((Number) probability).doubleValue())
-                            .setScale(4, RoundingMode.HALF_UP));
-                }
-                item.setBucket((String) result.get("bucket"));
-                Object predictedRank = result.get("predictedRank");
-                if (predictedRank instanceof Number) {
-                    item.setPredictedRank(((Number) predictedRank).intValue());
-                }
-            }
-        } catch (BizException ignored) {
-            // 历史数据不足等情况：保留空概率，不阻塞志愿填报
+        request.setMajorGroup(item.getMajorGroup());
+        request.setBatch(item.getBatch());
+        request.setMajorCode(item.getMajorCode());
+        request.setEnrollType(item.getEnrollType());
+        request.setMajorNote(item.getMajorNote());
+        var result = probabilityService.evaluate(request, grade, catalog, settings);
+        item.setEligibility((String) result.get("eligibility"));
+        item.setEligibilityNote((String) result.get("eligibilityNote"));
+        item.setHistoryScope((String) result.get("historyScope"));
+        item.setReferenceOnly((Boolean) result.get("referenceOnly"));
+        item.setEvaluationReason((String) result.get("reason"));
+        if (result.get("historyScope") != null) {
+            item.setBatch((String) result.get("batch"));
+            item.setMajorGroup((String) result.get("majorGroup"));
+            item.setMajorCode((String) result.get("majorCode"));
+            item.setSchoolCode((String) result.get("schoolCode"));
+            item.setEnrollType((String) result.get("enrollType"));
+            item.setMajorNote((String) result.get("majorNote"));
+            item.setSubjectRequirement((String) result.get("subjectRequirement"));
+        }
+        if (Boolean.TRUE.equals(result.get("available"))) {
+            item.setProbability(BigDecimal.valueOf(((Number) result.get("probability")).doubleValue())
+                    .setScale(4, RoundingMode.HALF_UP));
+            item.setBucket((String) result.get("bucket"));
+            item.setPredictedRank((Integer) result.get("predictedRank"));
         }
     }
 
@@ -518,16 +619,22 @@ public class VolunteerPlanService {
         if (request == null || !StringUtils.hasText(request.getSchoolName())) {
             throw new BizException("院校名称不能为空");
         }
-        item.setSchoolName(request.getSchoolName().trim());
-        item.setSchoolCode(trim(request.getSchoolCode()));
+        String school = request.getSchoolName().trim();
+        if (!school.equals(item.getSchoolName()) || request.getSchoolCode() != null) {
+            item.setSchoolCode(trim(request.getSchoolCode()));
+        }
+        item.setSchoolName(school);
         item.setMajorName(trim(request.getMajorName()));
         item.setMajorGroup(trim(request.getMajorGroup()));
+        item.setMajorCode(trim(request.getMajorCode()));
+        item.setEnrollType(trim(request.getEnrollType()));
+        item.setMajorNote(trim(request.getMajorNote()));
         item.setBatch(trim(request.getBatch()));
         item.setSubjectRequirement(trim(request.getSubjectRequirement()));
         item.setRemark(trim(request.getRemark()));
     }
 
-    /** 同一院校+专业+专业组+批次视为重复志愿；不同专业组仍允许保留。 */
+    /** 区分专业组、批次及不同招生项目和方向。 */
     private boolean isDuplicateItem(Long planId, VolunteerItem item, Long excludeItemId) {
         for (VolunteerItem existing : listItems(planId)) {
             if (excludeItemId != null && excludeItemId.equals(existing.getId())) {
@@ -535,7 +642,10 @@ public class VolunteerPlanService {
             }
             if (same(existing.getSchoolName(), item.getSchoolName())
                     && same(existing.getMajorName(), item.getMajorName())
-                    && same(existing.getMajorGroup(), item.getMajorGroup())
+                    && AdmissionCatalog.groupNumber(existing.getMajorGroup()).equals(AdmissionCatalog.groupNumber(item.getMajorGroup()))
+                    && same(existing.getMajorCode(), item.getMajorCode())
+                    && same(existing.getEnrollType(), item.getEnrollType())
+                    && same(existing.getMajorNote(), item.getMajorNote())
                     && same(existing.getBatch(), item.getBatch())) {
                 return true;
             }
@@ -554,20 +664,14 @@ public class VolunteerPlanService {
         int wen = 0;
         int bao = 0;
         int unknown = 0;
-        int firstBaoIndex = -1;
-        int lastChongIndex = -1;
         for (int i = 0; i < items.size(); i++) {
             String bucket = items.get(i).getBucket();
             if ("冲".equals(bucket)) {
                 chong++;
-                lastChongIndex = i;
             } else if ("稳".equals(bucket)) {
                 wen++;
             } else if ("保".equals(bucket)) {
                 bao++;
-                if (firstBaoIndex < 0) {
-                    firstBaoIndex = i;
-                }
             } else {
                 unknown++;
             }
@@ -584,6 +688,12 @@ public class VolunteerPlanService {
         if (total == 0) {
             riskLevel = "空方案";
             tips.add("请先添加志愿项，系统会自动评估每项的录取概率");
+        } else if (items.stream().anyMatch(i -> "MISMATCH".equals(i.getEligibility()))) {
+            riskLevel = "选科冲突";
+            tips.add("请先调整与当年选科要求不符的志愿");
+        } else if (unknown > 0) {
+            riskLevel = "评估不完整";
+            tips.add("尚有 " + unknown + " 项待评估，无法据此判断整体风险");
         } else if (bao == 0) {
             riskLevel = "高风险";
             tips.add("当前方案没有“保”档志愿，存在滑档风险，建议至少保留 1~2 个保底志愿");
@@ -599,11 +709,30 @@ public class VolunteerPlanService {
         } else {
             riskLevel = "均衡";
         }
-        if (total > 0 && firstBaoIndex >= 0 && lastChongIndex > firstBaoIndex) {
+        if (!orderFollowsGradient(items)) {
             tips.add("志愿顺序建议按“冲 → 稳 → 保”梯度排列，保底志愿尽量靠后");
         }
         if (total > 0 && total < 6) {
             tips.add("建议志愿数量不少于 6 个，以覆盖不同分数段的院校");
+        }
+        Map<String, Integer> bySchool = new LinkedHashMap<>();
+        for (var item : items) {
+            if (StringUtils.hasText(item.getSchoolName())) bySchool.merge(item.getSchoolName().trim(), 1, Integer::sum);
+        }
+        var largest = bySchool.entrySet().stream().max(Map.Entry.comparingByValue()).orElse(null);
+        int maxCount = largest == null ? 0 : largest.getValue();
+        gradient.put("schoolCount", bySchool.size());
+        gradient.put("largestSchool", largest == null ? null : largest.getKey());
+        gradient.put("maxSchoolCount", maxCount);
+        gradient.put("maxSchoolSharePercent", total == 0 ? 0 : Math.round(1000.0 * maxCount / total) / 10.0);
+        if (total > 1 && maxCount * 2 > total) {
+            tips.add("同一所院校占 " + maxCount + "/" + total + " 项，建议核对同校项目之间的关联风险");
+            if ("均衡".equals(riskLevel)) riskLevel = "院校集中";
+        }
+        long unchecked = items.stream().filter(item -> !"MATCH".equals(item.getEligibility())).count();
+        if (unchecked > 0) {
+            tips.add("有 " + unchecked + " 项资格或当年计划仍需核验");
+            if ("均衡".equals(riskLevel)) riskLevel = "资格待核验";
         }
         gradient.put("riskLevel", riskLevel);
         gradient.put("tips", tips);
@@ -615,7 +744,7 @@ public class VolunteerPlanService {
      *
      * 除冲稳保统计外，额外给出：
      *  - 平均录取概率；
-     *  - “至少被一个志愿录取”的近似概率（假设各志愿独立，1 - Π(1-p_i)，仅作参考）；
+     *  - 已评估志愿占比；
      *  - 志愿顺序是否符合“冲→稳→保”梯度；
      *  - 风险等级与优化建议。
      */
@@ -624,13 +753,15 @@ public class VolunteerPlanService {
     }
 
     private Map<String, Object> buildAssessment(VolunteerPlan plan) {
-        List<VolunteerItem> items = listItems(plan.getId());
+        return buildAssessment(plan, listItems(plan.getId()));
+    }
+
+    private Map<String, Object> buildAssessment(VolunteerPlan plan, List<VolunteerItem> items) {
         Map<String, Object> gradient = gradient(items);
         int evaluated = 0;
         double sum = 0;
         double min = 1;
         double max = 0;
-        double noneAdmit = 1.0;
         for (VolunteerItem item : items) {
             if (item.getProbability() == null) {
                 continue;
@@ -640,21 +771,18 @@ public class VolunteerPlanService {
             sum += p;
             min = Math.min(min, p);
             max = Math.max(max, p);
-            noneAdmit *= (1 - p);
         }
         double avg = evaluated == 0 ? 0 : sum / evaluated;
-        double atLeastOne = evaluated == 0 ? 0 : 1 - noneAdmit;
         boolean orderOk = orderFollowsGradient(items);
 
         Map<String, Object> probabilities = new LinkedHashMap<>();
         probabilities.put("evaluated", evaluated);
         probabilities.put("unevaluated", items.size() - evaluated);
-        probabilities.put("average", Math.round(avg * 1000) / 1000.0);
+        probabilities.put("average", evaluated == 0 ? null : Math.round(avg * 1000) / 1000.0);
         probabilities.put("min", evaluated == 0 ? null : Math.round(min * 1000) / 1000.0);
         probabilities.put("max", evaluated == 0 ? null : Math.round(max * 1000) / 1000.0);
-        probabilities.put("atLeastOneAdmitted", Math.round(atLeastOne * 1000) / 1000.0);
-        probabilities.put("atLeastOneAdmittedPercent", Math.round(atLeastOne * 1000) / 10.0);
-        probabilities.put("note", "“至少一个录取”按各志愿独立近似计算，实际志愿间存在相关性，仅供参考");
+        probabilities.put("coveragePercent", items.isEmpty() ? 0 : Math.round(1000.0 * evaluated / items.size()) / 10.0);
+        probabilities.put("note", "覆盖率表示可评估志愿的比例。各志愿相关，单项估计不能合成为整套方案录取率。");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("planId", plan.getId());
@@ -666,9 +794,12 @@ public class VolunteerPlanService {
         result.put("rankNo", plan.getRankNo());
         result.put("status", plan.getStatus());
         result.put("itemCount", items.size());
+        result.put("modelVersion", plan.getModelVersion());
+        result.put("dataVersion", plan.getDataVersion());
+        result.put("evaluatedAt", plan.getEvaluatedAt());
         result.put("probabilities", probabilities);
         result.put("gradient", gradient);
-        result.put("orderOk", orderOk);
+        result.put("orderOk", evaluated == 0 ? null : orderOk);
         result.put("riskLevel", gradient.get("riskLevel"));
         result.put("items", items);
         return result;
@@ -697,6 +828,9 @@ public class VolunteerPlanService {
             summary.put("score", assessment.get("score"));
             summary.put("rankNo", assessment.get("rankNo"));
             summary.put("itemCount", assessment.get("itemCount"));
+            summary.put("modelVersion", assessment.get("modelVersion"));
+            summary.put("dataVersion", assessment.get("dataVersion"));
+            summary.put("evaluatedAt", assessment.get("evaluatedAt"));
             summary.put("gradient", assessment.get("gradient"));
             summary.put("probabilities", assessment.get("probabilities"));
             summary.put("orderOk", assessment.get("orderOk"));
@@ -705,12 +839,18 @@ public class VolunteerPlanService {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("plans", list);
-        result.put("note", "对比基于各方案最近一次评估结果；修改分数/志愿后请重新评估");
+        boolean different = list.stream().anyMatch(row -> row.get("modelVersion") == null
+                || row.get("dataVersion") == null || "未标记".equals(row.get("dataVersion"))
+                || !Objects.equals(row.get("modelVersion"), list.get(0).get("modelVersion"))
+                || !Objects.equals(row.get("dataVersion"), list.get(0).get("dataVersion")));
+        result.put("versionMismatch", different);
+        result.put("note", different ? "方案的模型或数据版本不一致或未知，建议复制后重评再比较"
+                : "对比基于各方案最近一次评估结果");
         return result;
     }
 
     /**
-     * 导出方案为 CSV（UTF-8 BOM，Excel 可直接打开；PDF 由前端浏览器打印功能生成）。
+     * 导出方案为 CSV（UTF-8 BOM，Excel 可直接打开；PDF 由独立导出接口生成）。
      */
     public String exportCsv(Long planId) {
         return buildCsv(ownPlan(planId));
@@ -720,7 +860,7 @@ public class VolunteerPlanService {
         List<VolunteerItem> items = listItems(plan.getId());
         StringBuilder sb = new StringBuilder();
         sb.append('\uFEFF');
-        sb.append("序号,院校名称,院校代码,专业名称,专业组,批次,选科要求,录取概率,冲稳保,预测门槛位次,备注\r\n");
+        sb.append("序号,院校名称,院校代码,专业名称,专业组,批次,选科要求,录取概率,冲稳保,预测门槛位次,备注,招生类型,专业代码,资格核验,评估依据,待评原因,模型版本,数据版本,评估时间\r\n");
         for (VolunteerItem item : items) {
             sb.append(item.getSortOrder() == null ? "" : item.getSortOrder()).append(',');
             sb.append(csv(item.getSchoolName())).append(',');
@@ -733,7 +873,12 @@ public class VolunteerPlanService {
                     : item.getProbability().multiply(BigDecimal.valueOf(100)).setScale(1, RoundingMode.HALF_UP) + "%").append(',');
             sb.append(csv(item.getBucket())).append(',');
             sb.append(item.getPredictedRank() == null ? "" : item.getPredictedRank()).append(',');
-            sb.append(csv(item.getRemark())).append("\r\n");
+            sb.append(csv(item.getRemark())).append(',');
+            sb.append(csv(item.getEnrollType())).append(',').append(csv(item.getMajorCode())).append(',');
+            sb.append(csv(item.getEligibilityNote())).append(',').append(csv(item.getHistoryScope())).append(',');
+            sb.append(csv(item.getEvaluationReason())).append(',').append(csv(plan.getModelVersion())).append(',');
+            sb.append(csv(plan.getDataVersion())).append(',').append(plan.getEvaluatedAt() == null ? "" : plan.getEvaluatedAt())
+                    .append("\r\n");
         }
         return sb.toString();
     }
@@ -867,6 +1012,7 @@ public class VolunteerPlanService {
             return "";
         }
         String v = value.replace("\r", " ").replace("\n", " ").replace("\"", "\"\"");
+        if (v.stripLeading().matches("^[=+@-].*")) v = "'" + v;
         if (v.contains(",") || v.contains("\"")) {
             return "\"" + v + "\"";
         }
@@ -904,7 +1050,16 @@ public class VolunteerPlanService {
     }
 
     private VolunteerPlan ownPlan(Long planId) {
-        VolunteerPlan plan = planMapper.selectById(planId);
+        return requireOwner(planMapper.selectById(planId));
+    }
+
+    /** 所有修改在事务内先锁定同一条方案，避免校验草稿后并发提交或重复插入志愿。 */
+    private VolunteerPlan lockPlan(Long planId) {
+        return requireOwner(planMapper.selectOne(new LambdaQueryWrapper<VolunteerPlan>()
+                .eq(VolunteerPlan::getId, planId).last("FOR UPDATE")));
+    }
+
+    private VolunteerPlan requireOwner(VolunteerPlan plan) {
         if (plan == null) {
             throw new BizException("方案不存在");
         }
@@ -916,7 +1071,7 @@ public class VolunteerPlanService {
 
     private void ensureEditable(VolunteerPlan plan) {
         if (STATUS_CONFIRMED.equals(plan.getStatus())) {
-            throw new BizException("方案已确认提交，不可修改");
+            throw new BizException("模拟方案已确认，如需修改请先复制");
         }
     }
 
@@ -939,8 +1094,15 @@ public class VolunteerPlanService {
         map.put("rankNo", plan.getRankNo());
         map.put("status", plan.getStatus());
         map.put("remark", plan.getRemark());
-        map.put("shareCode", plan.getShareCode());
-        map.put("shareCreatedAt", plan.getShareCreatedAt());
+        map.put("studentUserId", plan.getStudentUserId());
+        map.put("subjectChoice", plan.getSubjectChoice());
+        map.put("modelVersion", plan.getModelVersion());
+        map.put("dataVersion", plan.getDataVersion());
+        map.put("evaluatedAt", plan.getEvaluatedAt());
+        if (Objects.equals(UserContext.getUserId(), plan.getUserId())) {
+            map.put("shareCode", plan.getShareCode());
+            map.put("shareCreatedAt", plan.getShareCreatedAt());
+        }
         map.put("createdAt", plan.getCreatedAt());
         map.put("updatedAt", plan.getUpdatedAt());
         return map;

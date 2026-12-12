@@ -116,7 +116,7 @@ public class PlanPdfService {
             newPage(true);
             text(20, MARGIN, y, "高考志愿方案");
             y -= 24;
-            text(10, MARGIN, y, "高考志愿辅助填报系统 · 方案只读导出");
+            text(10, MARGIN, y, "高考志愿辅助填报系统 · 模拟方案，仅供参考");
             textRight(9, PAGE_WIDTH - MARGIN, y, "导出时间：" + java.time.LocalDateTime.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
             y -= 24;
@@ -134,12 +134,12 @@ public class PlanPdfService {
             Object probs = assessment.get("probabilities");
             if (probs instanceof Map<?, ?> map) {
                 Object avg = map.get("average");
-                Object atLeast = map.get("atLeastOneAdmittedPercent");
+                Object coverage = map.get("coveragePercent");
                 if (avg instanceof Number number) {
                     probabilities = String.format("%.1f%%", number.doubleValue() * 100);
                 }
-                if (atLeast != null) {
-                    probabilities += "    至少一个录取（近似）：" + atLeast + "%";
+                if (coverage != null) {
+                    probabilities += "    已评估覆盖率：" + coverage + "%";
                 }
             }
             text(9, MARGIN, y, "平均录取概率：" + probabilities);
@@ -148,10 +148,15 @@ public class PlanPdfService {
             String gradientText = "";
             if (gradient instanceof Map<?, ?> map) {
                 gradientText = "冲：" + valueOrZero(map, "chong") + "    稳：" + valueOrZero(map, "wen")
-                        + "    保：" + valueOrZero(map, "bao") + "    待评估：" + valueOrZero(map, "unknown");
+                        + "    保：" + valueOrZero(map, "bao") + "    待评估：" + valueOrZero(map, "unknown")
+                        + "    院校数 " + valueOrZero(map, "schoolCount")
+                        + "    同校最高占比 " + valueOrZero(map, "maxSchoolSharePercent") + "%";
             }
             text(9, MARGIN, y, "冲稳保分布：" + (gradientText.isEmpty() ? "—" : gradientText));
-            y -= 20;
+            y -= 15;
+            text(8, MARGIN, y, "模型版本 " + safe(plan.getModelVersion()) + "    数据版本 "
+                    + safe(plan.getDataVersion()) + "    评估时间 " + safe(plan.getEvaluatedAt()));
+            y -= 15;
             text(8, MARGIN, y, "说明：概率为基于近三年录取数据与正态近似的模型估计，仅供参考；正式填报请结合招生章程和个人规划。");
             y -= 16;
             drawTableHeader();
@@ -185,9 +190,10 @@ public class PlanPdfService {
                 List<List<String>> lines = new ArrayList<>();
                 lines.add(wrap(String.valueOf(index++), COL_WIDTHS[0] - 6, 8));
                 lines.add(wrap(safe(item.getSchoolName()), COL_WIDTHS[1] - 6, 8));
-                lines.add(wrap(safe(item.getMajorName()), COL_WIDTHS[2] - 6, 8));
+                lines.add(wrap(safe(item.getMajorName()) + (item.getMajorGroup() == null ? "" : " " + item.getMajorGroup())
+                        + (item.getEnrollType() == null ? "" : " " + item.getEnrollType()), COL_WIDTHS[2] - 6, 8));
                 lines.add(wrap(safe(item.getBatch()), COL_WIDTHS[3] - 6, 8));
-                lines.add(wrap(safe(item.getSubjectRequirement()), COL_WIDTHS[4] - 6, 8));
+                lines.add(wrap(safe(item.getSubjectRequirement()) + " " + safe(item.getEligibilityNote()), COL_WIDTHS[4] - 6, 8));
                 lines.add(wrap(probability(item), COL_WIDTHS[5] - 6, 8));
                 lines.add(wrap(safe(item.getBucket()), COL_WIDTHS[6] - 6, 8));
                 lines.add(wrap(item.getPredictedRank() == null ? "—" : String.valueOf(item.getPredictedRank()),

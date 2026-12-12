@@ -10,8 +10,7 @@ import java.util.Map;
 /**
  * 概率内核数据访问（只读）：一分一段、批次控制线、录取数据。
  *
- * 历史录取按“年份 × 院校 × 专业”聚合，取该专业当年最容易录取的一条
- * （min_rank 最大 / min_score 最低）作为该专业的年度录取门槛。
+ * 保留历史明细，按可比招生项目在应用层匹配。
  *
  * 科类参数使用 List&lt;String&gt;：新高考改革过渡省份（物理类↔理科、历史类↔文科）
  * 可在一次查询中同时匹配新旧科类，避免 2022~2024 年历史数据缺失。
@@ -24,7 +23,7 @@ public interface ProbabilityDataMapper {
      * 同一分数在本科批/专科批各有一行时，优先选考生分数已达到控制线的批次，
      * 避免 2026 本科分数返回“专科批 / 控制线 200”的错误元数据。
      */
-    @Select("SELECT cumulative_count AS rankNo, score, score_value AS scoreValue, "
+    @Select("SELECT cumulative_count AS rankNo, segment_count AS segmentCount, score, score_value AS scoreValue, "
             + "       rank_range AS rankRange, batch, control_line AS controlLine "
             + "FROM score_ranking "
             + "WHERE province = #{province} AND exam_year = #{examYear} AND category = #{category} "
@@ -101,27 +100,6 @@ public interface ProbabilityDataMapper {
                                                  @Param("toYear") Integer toYear);
 
     /**
-     * 单个院校专业的历史录取门槛原始行（每年可能多条，由 TargetAggregator 按策略聚合）。
-     */
-    @Select("<script>"
-            + "SELECT exam_year AS examYear, category, batch, min_score AS minScore, min_rank AS minRank, "
-            + "       major_group AS majorGroup, major_note AS majorNote "
-            + "FROM major_admission_score "
-            + "WHERE province = #{province} "
-            + "  AND category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach> "
-            + "  AND school_name = #{schoolName} AND major_name = #{majorName} "
-            + "  AND exam_year BETWEEN #{fromYear} AND #{toYear} "
-            + "  AND min_rank IS NOT NULL AND min_score IS NOT NULL "
-            + "ORDER BY exam_year"
-            + "</script>")
-    List<Map<String, Object>> selectTargetHistory(@Param("province") String province,
-                                                  @Param("categories") List<String> categories,
-                                                  @Param("schoolName") String schoolName,
-                                                  @Param("majorName") String majorName,
-                                                  @Param("fromYear") int fromYear,
-                                                  @Param("toYear") int toYear);
-
-    /**
      * 某省份/年份/科类在录取数据中是否有记录（用于推荐失败时提示可用科类）。
      */
     @Select("SELECT DISTINCT category FROM major_admission_score "
@@ -152,27 +130,11 @@ public interface ProbabilityDataMapper {
                      @Param("categories") List<String> categories);
 
     /**
-     * 某年份全部院校专业的录取门槛原始行（回测用，由 TargetAggregator 聚合）。
-     */
-    @Select("<script>"
-            + "SELECT school_name AS schoolName, major_name AS majorName, exam_year AS examYear, batch, "
-            + "       min_score AS minScore, min_rank AS minRank, major_group AS majorGroup, major_note AS majorNote "
-            + "FROM major_admission_score "
-            + "WHERE province = #{province} "
-            + "  AND category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach> "
-            + "  AND exam_year = #{examYear} "
-            + "  AND min_rank IS NOT NULL AND min_score IS NOT NULL"
-            + "</script>")
-    List<Map<String, Object>> selectYearCutoffs(@Param("province") String province,
-                                                @Param("categories") List<String> categories,
-                                                @Param("examYear") int examYear);
-
-    /**
      * 某年份全部院校专业录取门槛原始行（推荐用，额外带回院校地区/985/211/备注/选科要求，由 TargetAggregator 聚合）。
      */
     @Select("<script>"
             + "SELECT school_name AS schoolName, major_name AS majorName, exam_year AS examYear, "
-            + "       category, batch, min_score AS minScore, min_rank AS minRank, "
+            + "       category, batch, school_code AS schoolCode, major_code AS majorCode, min_score AS minScore, min_rank AS minRank, "
             + "       major_group AS majorGroup, school_province AS schoolProvince, "
             + "       is_985 AS is985, is_211 AS is211, major_note AS majorNote, "
             + "       subject_requirement AS subjectRequirement "
@@ -185,4 +147,28 @@ public interface ProbabilityDataMapper {
     List<Map<String, Object>> selectYearTargets(@Param("province") String province,
                                                 @Param("categories") List<String> categories,
                                                 @Param("examYear") int examYear);
+
+    /** 当年计划是唯一在招依据。完整保留招生类型、组别和专业方向。 */
+    @Select("""
+            SELECT p.exam_year AS examYear, p.school_name AS schoolName, p.major_name AS majorName,
+                   p.school_code AS schoolCode, p.major_code AS majorCode, p.major_group AS majorGroup,
+                   p.batch, p.enroll_type AS enrollType, p.major_note AS majorNote,
+                   p.subject_requirement AS subjectRequirement, p.tuition, p.plan_count AS planCount,
+                   u.province AS schoolProvince, u.city AS city, u.is985, u.is211
+            FROM enrollment_plan p
+            LEFT JOIN (
+                SELECT school_name, MAX(province) AS province, MAX(city) AS city,
+                       MAX(is_985) AS is985, MAX(is_211) AS is211
+                FROM university GROUP BY school_name
+            ) u ON u.school_name = p.school_name
+            WHERE p.province = #{province} AND p.category = #{category} AND p.exam_year = #{examYear}
+            """)
+    List<Map<String, Object>> selectPlans(@Param("province") String province,
+                                          @Param("category") String category,
+                                          @Param("examYear") int year);
+
+    @Select("SELECT status FROM dataset_coverage WHERE dataset='plan' AND province=#{province} "
+            + "AND category=#{category} AND exam_year=#{examYear}")
+    String planCoverage(@Param("province") String province, @Param("category") String category,
+                        @Param("examYear") int year);
 }

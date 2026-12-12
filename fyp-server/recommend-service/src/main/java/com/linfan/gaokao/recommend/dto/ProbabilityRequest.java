@@ -19,6 +19,14 @@ public class ProbabilityRequest {
     private String schoolName;
     /** 目标专业 */
     private String majorName;
+    private String majorCode;
+    private String enrollType;
+    private String majorNote;
+    @jakarta.validation.constraints.Size(max = 64, message = "选科组合过长")
+    private String subjectChoice;
+    private String majorGroup;
+    private String schoolCode;
+    private String batch;
 
     public String getProvince() {
         return province;
@@ -75,4 +83,25 @@ public class ProbabilityRequest {
     public void setMajorName(String majorName) {
         this.majorName = majorName;
     }
+
+    public String getMajorCode() { return majorCode; }
+    public void setMajorCode(String majorCode) { this.majorCode = majorCode; }
+
+    public String getEnrollType() { return enrollType; }
+    public void setEnrollType(String enrollType) { this.enrollType = enrollType; }
+
+    public String getMajorNote() { return majorNote; }
+    public void setMajorNote(String majorNote) { this.majorNote = majorNote; }
+
+    public String getSubjectChoice() { return subjectChoice; }
+    public void setSubjectChoice(String subjectChoice) { this.subjectChoice = subjectChoice; }
+
+    public String getMajorGroup() { return majorGroup; }
+    public void setMajorGroup(String majorGroup) { this.majorGroup = majorGroup; }
+
+    public String getSchoolCode() { return schoolCode; }
+    public void setSchoolCode(String schoolCode) { this.schoolCode = schoolCode; }
+
+    public String getBatch() { return batch; }
+    public void setBatch(String batch) { this.batch = batch; }
 }

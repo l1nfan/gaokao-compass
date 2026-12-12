@@ -9,6 +9,7 @@ import com.linfan.gaokao.recommend.service.BacktestService;
 import com.linfan.gaokao.recommend.service.ProbabilityService;
 import com.linfan.gaokao.recommend.service.RankConverter;
 import com.linfan.gaokao.recommend.service.RecommendationService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -42,7 +43,7 @@ public class ProbabilityController {
      * 单个院校专业的录取概率评估 + 冲稳保分档。
      */
     @PostMapping("/probability")
-    public Result<Map<String, Object>> probability(@RequestBody ProbabilityRequest request) {
+    public Result<Map<String, Object>> probability(@Valid @RequestBody ProbabilityRequest request) {
         return Result.ok(probabilityService.evaluate(request));
     }
 
@@ -65,12 +66,12 @@ public class ProbabilityController {
      * 志愿智能推荐（模块8）：结合考生档案与偏好，输出冲/稳/保分层推荐清单。
      */
     @PostMapping("/recommendation")
-    public Result<Map<String, Object>> recommendation(@RequestBody RecommendRequest request) {
+    public Result<Map<String, Object>> recommendation(@Valid @RequestBody RecommendRequest request) {
         return Result.ok(recommendationService.recommend(request));
     }
 
     /**
-     * 概率模型回测：用目标年之前三年数据预测目标年录取结果，输出准确率/精确率/召回率/AUC 等指标。
+     * 概率模型回测：用目标年之前三年数据预测目标年模拟达线结果，输出准确率/精确率/召回率/AUC 等指标。
      *
      * 示例：/api/recommend/evaluate/backtest?province=广东&category=物理类&targetYear=2025&sampleSize=300
      */

@@ -112,7 +112,7 @@ public class VolunteerPlanController {
     }
 
     /**
-     * 考生确认提交正式方案。
+     * 考生确认模拟方案，确认后只读。
      */
     @PostMapping("/{id}/submit")
     public Result<Map<String, Object>> submit(@PathVariable("id") Long id) {
@@ -124,7 +124,7 @@ public class VolunteerPlanController {
      */
     @PostMapping("/{id}/item")
     public Result<Map<String, Object>> createItem(@PathVariable("id") Long id,
-                                                  @RequestBody ItemRequest request) {
+                                                  @Valid @RequestBody ItemRequest request) {
         return Result.ok(volunteerPlanService.createItem(id, request));
     }
 
@@ -134,7 +134,7 @@ public class VolunteerPlanController {
     @PutMapping("/{id}/item/{itemId}")
     public Result<Map<String, Object>> updateItem(@PathVariable("id") Long id,
                                                   @PathVariable("itemId") Long itemId,
-                                                  @RequestBody ItemRequest request) {
+                                                  @Valid @RequestBody ItemRequest request) {
         return Result.ok(volunteerPlanService.updateItem(id, itemId, request));
     }
 
