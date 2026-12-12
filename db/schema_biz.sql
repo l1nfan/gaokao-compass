@@ -12,18 +12,17 @@ USE gaokao;
 DROP TABLE IF EXISTS sys_user;
 CREATE TABLE sys_user (
   id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  username        VARCHAR(50)  NOT NULL                COMMENT '登录账号',
+  username        VARCHAR(50)  NOT NULL                COMMENT '可修改的展示用户名',
   password_hash   VARCHAR(100) NOT NULL                COMMENT 'BCrypt 密码哈希',
-  phone           VARCHAR(20)  DEFAULT NULL            COMMENT '手机号',
-  email           VARCHAR(100) DEFAULT NULL            COMMENT '邮箱',
+  email           VARCHAR(100) NOT NULL                COMMENT '登录邮箱',
   role            VARCHAR(16)  NOT NULL DEFAULT 'STUDENT' COMMENT '角色',
   status          TINYINT(1)   NOT NULL DEFAULT 1      COMMENT '状态：1正常 0禁用',
+  temporary_password_expires_at DATETIME DEFAULT NULL COMMENT '临时口令截止时间，非空需先改密',
   last_login_time DATETIME     DEFAULT NULL            COMMENT '最后登录时间',
   created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_username (username),
-  KEY idx_phone (phone),
   UNIQUE KEY uk_email (email),
   KEY idx_role  (role)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
@@ -73,12 +72,8 @@ CREATE TABLE parent_binding (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='家长-考生绑定';
 
 -- ---------------------------------------------------------------------
--- 4. 管理员初始化账号
---    默认密码：admin123（BCrypt，强度10）。首次登录后请修改。
---    BCrypt 哈希由 BCryptPasswordEncoder 生成，见 README 说明。
+-- 4. 用户服务首次启动时根据 ADMIN_INIT_EMAIL、ADMIN_INIT_PASSWORD 创建管理员。
 -- ---------------------------------------------------------------------
--- INSERT INTO sys_user (username, password_hash, role)
--- VALUES ('admin', '$2a$10$替换为实际生成的哈希', 'ADMIN');
 
 -- ---------------------------------------------------------------------
 -- 5. 志愿方案表（模块6/7/9）
@@ -96,6 +91,11 @@ CREATE TABLE volunteer_plan (
   rank_no    INT UNSIGNED DEFAULT NULL             COMMENT '考生位次',
   status     VARCHAR(16)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT草稿 / CONFIRMED已确认(仅考生)',
   remark     VARCHAR(255) DEFAULT NULL             COMMENT '备注',
+  subject_choice VARCHAR(64) DEFAULT NULL,
+  student_user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '家长创建草稿时选择的考生',
+  model_version VARCHAR(128) DEFAULT NULL,
+  data_version VARCHAR(128) DEFAULT NULL,
+  evaluated_at DATETIME DEFAULT NULL,
   share_code VARCHAR(16)  DEFAULT NULL             COMMENT '只读分享码（为空表示未分享）',
   share_created_at DATETIME DEFAULT NULL           COMMENT '分享码生成时间',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -119,6 +119,14 @@ CREATE TABLE volunteer_item (
   major_group         VARCHAR(32)  DEFAULT NULL             COMMENT '专业组',
   batch               VARCHAR(32)  DEFAULT NULL             COMMENT '批次',
   subject_requirement VARCHAR(64)  DEFAULT NULL             COMMENT '选科要求',
+  major_code          VARCHAR(32) DEFAULT NULL,
+  enroll_type         VARCHAR(64) DEFAULT NULL,
+  major_note          TEXT,
+  eligibility         VARCHAR(16) DEFAULT NULL,
+  eligibility_note    VARCHAR(255) DEFAULT NULL,
+  reference_only      TINYINT(1) DEFAULT NULL,
+  history_scope       VARCHAR(64) DEFAULT NULL,
+  evaluation_reason   VARCHAR(255) DEFAULT NULL,
   probability         DECIMAL(5,4) DEFAULT NULL             COMMENT '最近一次评估的录取概率(0~1)',
   bucket              VARCHAR(8)   DEFAULT NULL             COMMENT '冲/稳/保',
   predicted_rank      INT UNSIGNED DEFAULT NULL             COMMENT '预测录取门槛位次',
@@ -149,5 +157,6 @@ INSERT INTO sys_config (config_key, config_value, description) VALUES
   ('recommend.limit.per.layer', '6', '智能推荐每档默认返回数量'),
   ('recommend.cache.ttl.seconds', '300', '推荐候选池缓存时间（秒）'),
   ('model.aggregate.strategy', 'EASIEST', '院校专业录取门槛聚合策略：EASIEST/HARDEST/MEDIAN'),
+  ('data.version', '', '导入版本，由数据维护脚本管理'),
   ('data.dedup.enabled', 'true', '招生计划数据是否已去重（657万->329万）'),
   ('system.notice', '本系统数据仅供志愿填报参考，请以各省考试院公布为准', '系统公告');

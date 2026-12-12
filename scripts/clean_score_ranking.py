@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """score_ranking（一分一段表）数据清洗脚本。
 
-用法（Windows，必须用 D:\\Dev\\ServerAndEnv\\Python\\Python312\\python.exe -X utf8）：
+用法（从仓库根目录运行）：
 
     # 默认：只读分析 + dry-run 报告（不写数据库）
     python -X utf8 scripts/clean_score_ranking.py
@@ -37,12 +37,11 @@
   - apply 前必须通过门禁（重复键=0、倒挂=0、关键值校验通过等），否则中止；
   - 原表备份保留，不删除；使用一次性原子 RENAME 完成切换；
   - 可重复执行：备份表已存在时自动换用明确后缀（_2/_3/...），不覆盖已有备份；
-  - 不修改任何 Java/Vue 源码、其他数据库表或系统配置。
+  - 切换成功后刷新 data.version，使服务端缓存失效。
 """
 
 import argparse
 import json
-import os
 import sys
 import time
 import unicodedata
@@ -54,16 +53,15 @@ from pathlib import Path
 
 import pymysql
 
+from data_config import mysql_settings, publish_version
+from demo_auth import STUDENT
+from ranking_data import score_value
+
 # ---------------------------------------------------------------------------
 # 常量配置
 # ---------------------------------------------------------------------------
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ENV_FILE = PROJECT_ROOT / "fyp-server" / ".env"
-
-DB_HOST = "127.0.0.1"
-DB_PORT = 3306
-DB_USER = "root"
-DB_NAME = "gaokao"
+DB_CONFIG = mysql_settings()
+DB_NAME = DB_CONFIG["database"]
 
 TABLE = "score_ranking"
 BACKUP_BASE = "score_ranking_bak_20261211"   # 数据备份表（CREATE TABLE AS SELECT）
@@ -71,8 +69,6 @@ CLEAN_TABLE = "score_ranking_clean"          # 临时干净表（swap 前存在�
 INSERT_BATCH = 2000
 
 GATEWAY_BASE = "http://127.0.0.1:8080"
-DEMO_USERNAME = "stu001"
-DEMO_PASSWORD = "654321"
 
 # 期望值（来自任务说明中的已验证数据）。
 # 注意：Python 分组键中 batch=None 统一映射为 ""，因此新疆的键最后一项为 ""。
@@ -125,38 +121,8 @@ def pad(text, width):
 # ---------------------------------------------------------------------------
 # 数据库
 # ---------------------------------------------------------------------------
-def load_password():
-    """优先读环境变量 MYSQL_PASSWORD；否则解析 fyp-server/.env。"""
-    pw = os.environ.get("MYSQL_PASSWORD")
-    if pw:
-        return pw.strip()
-    if not ENV_FILE.exists():
-        raise SystemExit(f"[FATAL] 未找到 .env 且未设置 MYSQL_PASSWORD：{ENV_FILE}")
-    text = None
-    for enc in ("utf-8-sig", "utf-8", "gbk"):
-        try:
-            text = ENV_FILE.read_text(encoding=enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        raise SystemExit("[FATAL] 无法解码 .env")
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("MYSQL_PASSWORD="):
-            val = line.split("=", 1)[1].strip()
-            val = val.strip('"').strip("'")
-            if val:
-                return val
-    raise SystemExit("[FATAL] fyp-server/.env 中未找到 MYSQL_PASSWORD")
-
-
 def db_connect(autocommit=False):
-    return pymysql.connect(
-        host=DB_HOST, port=DB_PORT, user=DB_USER, password=load_password(),
-        database=DB_NAME, charset="utf8mb4", autocommit=autocommit,
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+    return pymysql.connect(**DB_CONFIG, autocommit=autocommit, cursorclass=pymysql.cursors.DictCursor)
 
 
 def table_exists(cur, name):
@@ -349,6 +315,10 @@ def build_plan(raw_rows):
       literal         : 仅执行“去重+重建判定”（不加冲突行清理）时的统计
       final_stats     : 最终统计
     """
+    # 兼容旧版导入器留下的“670~750”等缺失下限的分数段，先补全再按分数去重。
+    for row in raw_rows:
+        if row["score_value"] is None:
+            row["score_value"] = score_value(row["score"])
     groups = group_rows(raw_rows)
     plan = {
         "group_count": len(groups),
@@ -699,10 +669,9 @@ def build_special_checks(clean_rows):
                    len(bj) == len({r["score_value"] for r in bj}) and bj_cum == sorted(bj_cum),
                    f"行数={len(bj)}, max={max(bj_cum) if bj_cum else None}, 唯一={len({r['score_value'] for r in bj})}"))
 
-    # 无 NULL score_value 时的区间行提示（新疆 2025 有 2 行 score='670~750'，score_value=NULL）
     null_rows = [r for r in clean_rows if r["score_value"] is None]
-    checks.append(("score_value 为 NULL 的区间行保持原状（仅提示，不视为异常）",
-                   True, f"{len(null_rows)} 行（新疆 2025 理/文 '670~750'、'641~750'）"))
+    if null_rows:
+        print(f"  [WARN] 仍有 {len(null_rows)} 个分数段缺少可查询的数值下限，请检查原始数据")
     return checks
 
 
@@ -851,6 +820,7 @@ def apply_cleanup(conn, plan):
         print()
         sub("4.2 原子替换（单条 RENAME TABLE，两表同时切换）")
         cur.execute(f"RENAME TABLE `{TABLE}` TO `{old_name}`, `{CLEAN_TABLE}` TO `{TABLE}`")
+        publish_version(cur)
         conn.commit()
         print(f"  [OK] RENAME TABLE `{TABLE}` TO `{old_name}`, `{CLEAN_TABLE}` TO `{TABLE}`")
         print(f"  [OK] 新表 {TABLE} 就绪；原表保留在 {old_name}；数据备份在 {backup_name}")
@@ -951,8 +921,7 @@ def _http_json(url, method="GET", payload=None, token=None, timeout=20):
 
 
 def api_login():
-    body = {"username": DEMO_USERNAME, "password": DEMO_PASSWORD}
-    res = _http_json(GATEWAY_BASE + "/api/user/auth/login", method="POST", payload=body)
+    res = _http_json(GATEWAY_BASE + "/api/user/auth/login", method="POST", payload=STUDENT)
     if res.get("code") != 0:
         raise RuntimeError(f"登录失败: {res}")
     return res["data"]["token"]
@@ -973,7 +942,7 @@ def verify_api(expect_rows=None, verbose=True):
     checks = []
     evidence = {}
     token = api_login()
-    print("  登录成功：stu001（token 已获取）")
+    print("  演示考生登录成功（token 已获取）")
 
     # 1) 上海 2022 综合 分数 -> 位次
     d = api_get("/api/data/ranking/score-to-rank",
@@ -1064,7 +1033,7 @@ def main():
     title(f"score_ranking 一分一段数据清洗  |  开始: {started}")
     mode = "apply" if args.apply else ("verify" if args.verify else "dry-run")
     print(f"  模式            : {mode}" + ("（不写数据库）" if mode == "dry-run" else ""))
-    print(f"  数据库          : {DB_USER}@{DB_HOST}:{DB_PORT}/{DB_NAME}")
+    print(f"  数据库          : {DB_CONFIG['user']}@{DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_NAME}")
     print(f"  目标表          : {TABLE}")
     print(f"  脚本            : {Path(__file__).resolve()}")
     print(f"  Python          : {sys.version.split()[0]}  (pymysql {pymysql.__version__})")
@@ -1118,7 +1087,7 @@ def main():
         if not args.apply:
             title("【四、Dry-run 结束（未写数据库）】")
             print("  以上为 dry-run 报告。确认无误后执行：")
-            print("    D:\\Dev\\ServerAndEnv\\Python\\Python312\\python.exe -X utf8 scripts/clean_score_ranking.py --apply")
+            print("    python -X utf8 scripts/clean_score_ranking.py --apply")
             print()
             if hard_fail:
                 print(f"  [WARN] 有 {hard_fail} 项门禁未通过，--apply 将中止。")

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 将 gaokao arrow 数据集清洗后导入 MySQL。
-策略：arrow -> pandas 清洗 -> 临时 CSV -> LOAD DATA LOCAL INFILE（百万级行数秒级入库）
+仅初始化空表。已有明细的表自动跳过，可在失败后重新运行。
+本次选中的空表、覆盖标记、筛选选项和聚合统计在同一事务中提交。
 
 数据质量说明：enrollment_plan 源数据集每个分片内部存在约 50% 的完全重复行，
 导入前先按整行去重；如库中已有重复数据，使用 scripts/dedup_enrollment_plan.py 清理。
@@ -16,11 +17,12 @@ import glob
 import os
 import tempfile
 
-import pandas as pd
-import pyarrow as pa
-import pymysql
+from data_config import ROOT, lock_dataset, publish_version, refresh_transaction
+from ranking_data import score_value
+from refresh_filter_options import refresh
+from refresh_major_stats import rebuild_stats
 
-BASE = "D:/Dev/FYP/gaokao"
+BASE = os.environ.get("GAOKAO_DATA_DIR", ROOT / "gaokao")
 
 PROVINCE_MAP = {
     "an_hui": "安徽", "bei_jing": "北京", "chong_qing": "重庆", "fu_jian": "福建",
@@ -35,7 +37,11 @@ PROVINCE_MAP = {
 
 
 def load_arrow(name):
+    import pandas as pd
+    import pyarrow as pa
     files = sorted(glob.glob(os.path.join(BASE, name, "*.arrow")))
+    if not files:
+        raise FileNotFoundError(f"缺少 Arrow 数据集 {os.path.join(BASE, name)}，请检查 GAOKAO_DATA_DIR")
     frames = []
     for f in files:
         with pa.memory_map(f, "r") as src:
@@ -78,10 +84,8 @@ def clean_code(v):
     s = str(v).strip()
     if s == "" or s.lower() == "nan":
         return None
-    try:
-        return str(int(float(s)))
-    except ValueError:
-        return s
+    # 字符串代码可能保留有意义的前导零。
+    return s[:-2] if s.endswith(".0") and s[:-2].isdigit() else s
 
 
 def clean_flag(v):
@@ -109,13 +113,13 @@ def write_csv(path, header, rows):
 def load_data(cur, csv_path, table, columns):
     sql_path = csv_path.replace("\\", "/")
     sql = (
-        f"LOAD DATA LOCAL INFILE '{sql_path}' INTO TABLE {table} "
+        f"LOAD DATA LOCAL INFILE %s INTO TABLE {table} "
         "CHARACTER SET utf8mb4 "
         "FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' ESCAPED BY '\\\\' "
         "LINES TERMINATED BY '\\n' "
         f"({','.join(columns)})"
     )
-    cur.execute(sql)
+    cur.execute(sql, (sql_path,))
     return cur.rowcount
 
 
@@ -192,9 +196,6 @@ def build_plan(df):
 
 
 def build_ranking(df):
-    def score_value(s):
-        s = str(s).strip()
-        return clean_int(s.split("-")[0])
     def row(r):
         return (
             clean_int(r["年份"]), clean_text(r["科类"]), clean_text(r["批次"]),
@@ -208,55 +209,72 @@ def build_ranking(df):
 
 
 TASKS = {
-    "university": ("universities_with_grad_rate_ds", build_university),
-    "school_score": ("school_admission_score_ds", build_school_score),
-    "major_score": ("major_admission_score_ds", build_major_score),
-    "plan": ("enrollment_plan_ds", build_plan),
-    "ranking": ("score_ranking_ds", build_ranking),
+    "university": ("university", "universities_with_grad_rate_ds", build_university),
+    "school_score": ("school_admission_score", "school_admission_score_ds", build_school_score),
+    "major_score": ("major_admission_score", "major_admission_score_ds", build_major_score),
+    "plan": ("enrollment_plan", "enrollment_plan_ds", build_plan),
+    "ranking": ("score_ranking", "score_ranking_ds", build_ranking),
 }
+
+# 原始 2022–2025 归档包的行数，招生计划为整行去重后的数量。
+ARCHIVE_ROWS = {"school_score": 529537, "major_score": 2523124, "plan": 3286744, "ranking": 117314}
+
+
+def initialize_empty_tables(cur, selected, tmp):
+    lock_dataset(cur)
+    changed = set()
+    for key in selected:
+        table, ds_name, builder = TASKS[key]
+        cur.execute(f"SELECT 1 FROM {table} LIMIT 1")
+        if cur.fetchone():
+            print(f"[{key}] {table} 已有数据，跳过，未追加。")
+            continue
+        print(f"[{key}] 读取 {ds_name} ...", flush=True)
+        df = load_arrow(ds_name)
+        if key == "plan":
+            before = len(df)
+            df = df.drop_duplicates()
+            print(f"[{key}] 源数据去重：{before:,} -> {len(df):,}", flush=True)
+        expected = len(df)
+        if not expected:
+            raise ValueError(f"{ds_name} 不含可导入数据")
+        _, cols, rows = builder(df)
+        csv_path = os.path.join(tmp, f"{table}.csv")
+        write_csv(csv_path, cols, rows)
+        del df, rows
+        inserted = load_data(cur, csv_path, table, cols)
+        if inserted != expected:
+            raise ValueError(f"{table} 应写入 {expected} 行，实际写入 {inserted} 行")
+        if key != "university":
+            # 小样本或自备的其他年份数据不标为完整。
+            status = "COMPLETE" if inserted == ARCHIVE_ROWS[key] else "UNKNOWN"
+            cur.execute("DELETE FROM dataset_coverage WHERE dataset=%s", (key,))
+            cur.execute(f"""INSERT INTO dataset_coverage
+                        (province, exam_year, category, dataset, status, source_note)
+                        SELECT DISTINCT province, exam_year, category, %s,
+                               CASE WHEN exam_year BETWEEN 2022 AND 2025 THEN %s ELSE 'UNKNOWN' END,
+                               %s FROM {table}""", (key, status, ds_name))
+        print(f"[{key}] 已校验 {inserted} 行，等待整批提交", flush=True)
+        changed.add(key)
+    if "plan" in changed:
+        rebuild_stats(cur)
+    if changed & {"plan", "major_score"}:
+        refresh(cur, major="plan" in changed, score="major_score" in changed)
+    if changed:
+        publish_version(cur)
+    return changed
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default=None, help="逗号分隔，只导入指定任务")
     args = ap.parse_args()
-    selected = args.only.split(",") if args.only else list(TASKS.keys())
-
-    conn = pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
-        port=int(os.environ.get("MYSQL_PORT", "3306")),
-        user=os.environ.get("MYSQL_USER", "root"),
-        password=os.environ.get("MYSQL_PASSWORD", ""),
-        database=os.environ.get("MYSQL_DB", "gaokao"),
-        local_infile=True,
-        charset="utf8mb4",
-    )
-    cur = conn.cursor()
-
-    with tempfile.TemporaryDirectory() as tmp:
-        for key in selected:
-            ds_name, builder = TASKS[key]
-            print(f"[{key}] 读取 {ds_name} ...", flush=True)
-            df = load_arrow(ds_name)
-            if key == "plan":
-                # 源数据集每个 arrow 分片内部约 50% 为完全重复行，导入前先按整行去重，
-                # 保证后续统计与概率模型拿到的招生人数口径正确。
-                before = len(df)
-                df = df.drop_duplicates()
-                print(f"[{key}] 源数据去重：{before:,} -> {len(df):,}（删除重复行 {before - len(df):,}）", flush=True)
-            table, cols, rows = build_ranking(df) if key == "ranking" else builder(df)
-            csv_path = os.path.join(tmp, f"{table}.csv")
-            print(f"[{key}] 清洗并写 CSV（{len(df)} 行）...", flush=True)
-            write_csv(csv_path, cols, rows)
-            del df
-            print(f"[{key}] LOAD DATA -> {table} ...", flush=True)
-            n = load_data(cur, csv_path, table, cols)
-            conn.commit()
-            cur.execute(f"SELECT COUNT(*) FROM {table}")
-            print(f"[{key}] 完成，插入 {n} 行，表内共 {cur.fetchone()[0]} 行", flush=True)
-
-    cur.close()
-    conn.close()
+    selected = [key.strip() for key in args.only.split(",")] if args.only is not None else list(TASKS)
+    if not set(selected).issubset(TASKS):
+        ap.error("导入类型必须是 " + ", ".join(TASKS))
+    with tempfile.TemporaryDirectory() as tmp, refresh_transaction(local_infile=True) as cur:
+        changed = initialize_empty_tables(cur, selected, tmp)
+    print("已提交：" + ", ".join(sorted(changed)) if changed else "所有目标表均有数据，未修改。")
 
 
 if __name__ == "__main__":

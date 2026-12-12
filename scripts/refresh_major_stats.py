@@ -13,19 +13,12 @@
 用法：
     MYSQL_USER=root MYSQL_PASSWORD=xxx python refresh_major_stats.py
 """
-import os
 import time
 
-import pymysql
-
-HOST = os.environ.get("MYSQL_HOST", "127.0.0.1")
-PORT = int(os.environ.get("MYSQL_PORT", "3306"))
-USER = os.environ.get("MYSQL_USER", "root")
-PASSWORD = os.environ.get("MYSQL_PASSWORD", "")
-DB = os.environ.get("MYSQL_DB", "gaokao")
+from data_config import lock_dataset, publish_version, refresh_transaction
 
 CREATE_SQL = """
-CREATE TABLE major_stats (
+CREATE TABLE IF NOT EXISTS major_stats (
   major_name   VARCHAR(128) NOT NULL COMMENT '专业名称',
   school_count INT UNSIGNED NOT NULL COMMENT '开设院校数（全局去重）',
   plan_total   BIGINT UNSIGNED NOT NULL COMMENT '招生计划总数',
@@ -45,26 +38,29 @@ GROUP BY major_name
 """
 
 
-def main():
-    conn = pymysql.connect(host=HOST, port=PORT, user=USER, password=PASSWORD,
-                           database=DB, charset="utf8mb4")
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM enrollment_plan")
-            source_rows = cur.fetchone()[0]
-            print(f"enrollment_plan 行数: {source_rows:,}")
+def rebuild_stats(cur):
+    # 单独运行和首次导入共用事务内的 DML。
+    cur.execute("DELETE FROM major_stats")
+    cur.execute(INSERT_SQL)
+    cur.execute("SELECT COUNT(*), COALESCE(SUM(plan_total), 0) FROM major_stats")
+    majors, plan_total = cur.fetchone()
+    if not majors:
+        raise ValueError("招生计划为空，已取消统计重建")
+    return majors, plan_total
 
-            t0 = time.time()
-            cur.execute("DROP TABLE IF EXISTS major_stats")
-            cur.execute(CREATE_SQL)
-            cur.execute(INSERT_SQL)
-            conn.commit()
-            cur.execute("SELECT COUNT(*), COALESCE(SUM(plan_total), 0) FROM major_stats")
-            majors, plan_total = cur.fetchone()
-            print(f"major_stats 刷新完成: {majors:,} 个专业, 计划总数 {plan_total:,}, "
-                  f"耗时 {time.time() - t0:.1f}s")
-    finally:
-        conn.close()
+
+def main():
+    with refresh_transaction() as cur:
+        cur.execute(CREATE_SQL)
+        lock_dataset(cur)
+        cur.execute("SELECT COUNT(*) FROM enrollment_plan")
+        source_rows = cur.fetchone()[0]
+        print(f"enrollment_plan 行数: {source_rows:,}")
+        t0 = time.time()
+        majors, plan_total = rebuild_stats(cur)
+        publish_version(cur)
+    print(f"major_stats 刷新完成: {majors:,} 个专业, 计划总数 {plan_total:,}, "
+          f"耗时 {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":

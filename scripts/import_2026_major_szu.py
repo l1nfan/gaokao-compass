@@ -7,33 +7,22 @@ https://zs.szu.edu.cn/info/1032/7702.htm
 是院校官网公开的专业级最低分/最低排位；省考试院统一公开的数据只到专业组。
 
 用法：
-  python scripts/import_2026_major_szu.py --pdf <附件PDF> --dry-run
+  python scripts/import_2026_major_szu.py --pdf <附件PDF>
   python scripts/import_2026_major_szu.py --pdf <附件PDF> --apply
 """
 import argparse
 import os
 import re
 import sys
+from collections import Counter
 
-import pdfplumber
-import pymysql
+from data_config import lock_dataset, mark_coverage, merge_supplement, publish_version, refresh_transaction
+from ranking_data import sync_score_options
 
-sys.stdout.reconfigure(encoding="utf-8")
+EXPECTED = {"物理类": 105, "历史类": 40}
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_PDF = os.path.join(BASE_DIR, ".workbuddy", "tmp", "gd2026", "szu_2026_2.pdf")
 WATERMARK_CHARS = set("深圳大学")
-
-
-def password():
-    value = os.environ.get("MYSQL_PASSWORD")
-    if value:
-        return value
-    path = os.path.join(BASE_DIR, "fyp-server", ".env")
-    for line in open(path, encoding="utf-8-sig"):
-        line = line.strip()
-        if line.startswith("MYSQL_PASSWORD="):
-            return line.split("=", 1)[1].strip().strip('"').strip("'")
-    raise SystemExit("未找到 MYSQL_PASSWORD")
 
 
 def clean_text(value):
@@ -50,6 +39,7 @@ def num(value):
 
 def parse_pdf(path):
     """返回 [(category, group, college, major, enroll, min_score, min_rank, note)]。"""
+    import pdfplumber
     records = []
     with pdfplumber.open(path) as pdf:
         for pi, page in enumerate(pdf.pages, 1):
@@ -97,6 +87,15 @@ def parse_pdf(path):
     return records
 
 
+def validate_records(records):
+    counts = Counter(row[0] for row in records)
+    if counts != EXPECTED:
+        raise ValueError(f"深圳大学 2026 附件数量异常 {dict(counts)}，预期 {EXPECTED}")
+    keys = {(category, group, major, note) for category, group, _, major, _, _, _, note in records}
+    if len(keys) != len(records) or any(not 1 <= row[5] <= 750 or row[6] < 1 for row in records):
+        raise ValueError("深圳大学录取明细重复或分数、位次异常")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pdf", default=DEFAULT_PDF)
@@ -105,6 +104,7 @@ def main():
     if not os.path.exists(args.pdf):
         raise SystemExit(f"未找到 PDF：{args.pdf}")
     records = parse_pdf(args.pdf)
+    validate_records(records)
     print("解析专业行：", len(records))
     for category in ("物理类", "历史类"):
         rows = [r for r in records if r[0] == category]
@@ -115,34 +115,33 @@ def main():
         print("[dry-run] 未写库；确认后加 --apply")
         return
 
-    conn = pymysql.connect(host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
-                           port=int(os.environ.get("MYSQL_PORT", "3306")),
-                           user=os.environ.get("MYSQL_USER", "root"), password=password(),
-                           database=os.environ.get("MYSQL_DB", "gaokao"), charset="utf8mb4",
-                           autocommit=False)
-    cur = conn.cursor()
+    with refresh_transaction() as cur:
+        save_records(cur, records)
+    print("写入完成：", EXPECTED)
+
+
+def save_records(cur, records):
+    validate_records(records)
+    lock_dataset(cur)
     cur.execute("""SELECT school_code FROM school_admission_score
                    WHERE exam_year=2026 AND province='广东' AND school_name='深圳大学' LIMIT 1""")
     row = cur.fetchone()
     school_code = row[0] if row else "10590"
-    cur.execute("DELETE FROM major_admission_score WHERE province='广东' AND exam_year=2026 AND school_name='深圳大学'")
     payload = []
     for category, group, college, major, enroll, score, rank, note in records:
         payload.append((2026, "深圳大学", school_code, category, "本科批", major, None,
                         f"（{group}）", note, None, enroll, score, rank, "广东", "公办", 0, 0, "广东"))
-    cur.executemany("""INSERT INTO major_admission_score
-        (exam_year, school_name, school_code, category, batch, major_name, major_code,
-         major_group, major_note, subject_requirement, enroll_count, min_score, min_rank,
-         school_province, school_nature, is_985, is_211, province)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", payload)
-    conn.commit()
-    cur.execute("""SELECT category, COUNT(*) FROM major_admission_score
-                   WHERE province='广东' AND exam_year=2026 AND school_name='深圳大学'
-                   GROUP BY category""")
-    print("写入完成：", cur.fetchall())
-    cur.close()
-    conn.close()
+    merge_supplement(cur, "major_admission_score", """
+        exam_year school_name school_code category batch major_name major_code
+        major_group major_note subject_requirement enroll_count min_score min_rank
+        school_province school_nature is_985 is_211 province
+        """, payload, {"province": "广东", "exam_year": 2026, "school_name": "深圳大学", "batch": "本科批"},
+        "category major_group major_name major_note", "enroll_count min_score min_rank")
+    sync_score_options(cur, "广东", 2026, apply=True)
+    mark_coverage(cur, "广东", 2026, EXPECTED, "major_score", "PARTIAL", "已补深圳大学公开专业录取数据，非全省样本")
+    publish_version(cur)
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()

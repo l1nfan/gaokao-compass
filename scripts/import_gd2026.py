@@ -15,20 +15,17 @@ major_admission_score 的专业级录取分；推荐系统中的 2026 目标年�
 
 依赖：pymysql、pdfplumber
 用法：
-  python scripts/import_gd2026.py --dry-run
+  python scripts/import_gd2026.py
   python scripts/import_gd2026.py --apply
 """
 import argparse
-import io
 import os
 import re
 import sys
 import urllib.request
+from collections import Counter
 
-import pdfplumber
-import pymysql
-
-sys.stdout.reconfigure(encoding="utf-8")
+from data_config import lock_dataset, mark_coverage, merge_supplement, publish_version, refresh_transaction
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP_DIR = os.path.join(BASE_DIR, ".workbuddy", "tmp", "gd2026")
@@ -48,18 +45,8 @@ CATEGORY_CONTROL = {
     "物理类": {"本科批": 425, "专科批": 200},
     "历史类": {"本科批": 440, "专科批": 200},
 }
-
-
-def env_password():
-    password = os.environ.get("MYSQL_PASSWORD")
-    if password:
-        return password
-    env_file = os.path.join(BASE_DIR, "fyp-server", ".env")
-    for line in io.open(env_file, encoding="utf-8-sig"):
-        line = line.strip()
-        if line.startswith("MYSQL_PASSWORD="):
-            return line.split("=", 1)[1].strip().strip('"').strip("'")
-    raise SystemExit("未找到 MYSQL_PASSWORD")
+EXPECTED_SCHOOLS = {"物理类": 4108, "历史类": 1736}
+EXPECTED_BANDS = {"物理类": 600, "历史类": 570}
 
 
 def ensure_pdf(name):
@@ -73,6 +60,7 @@ def ensure_pdf(name):
 
 def parse_segments(name, max_score):
     """返回 {score: (本科人数, 本科累计, 专科人数, 专科累计)}。"""
+    import pdfplumber
     known = {}
     path = ensure_pdf(name)
     with pdfplumber.open(path) as pdf:
@@ -94,7 +82,7 @@ def parse_segments(name, max_score):
     for score in missing:
         higher = [s for s in known if s > score]
         lower = [s for s in known if s < score]
-        if not higher or not lower:
+        if not higher or not lower or min(higher) != score + 1 or max(lower) != score - 1:
             raise RuntimeError(f"{name} 缺少边界分数 {score}")
         previous = min(higher)
         following = max(lower)
@@ -114,6 +102,7 @@ def parse_segments(name, max_score):
 
 
 def parse_toudang(name):
+    import pdfplumber
     path = ensure_pdf(name)
     result = []
     with pdfplumber.open(path) as pdf:
@@ -163,7 +152,9 @@ def build_score_rows(rows, category):
         for score, values in rows:
             segment = values[seg_index]
             cumulative = values[cum_index]
-            start = previous_cum + 1
+            if cumulative != previous_cum + segment:
+                raise ValueError(f"{category} {batch} {score} 分的累计人数不连续")
+            start = previous_cum + 1 if segment else cumulative
             rank_range = f"{start}-{cumulative}"
             result.append((2026, category, batch, CATEGORY_CONTROL[category][batch],
                            str(score), score, segment, cumulative, rank_range, None, "广东"))
@@ -203,17 +194,8 @@ def main():
     parser.add_argument("--apply", action="store_true", help="实际写入数据库（默认 dry-run）")
     args = parser.parse_args()
 
-    conn = pymysql.connect(host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
-                           port=int(os.environ.get("MYSQL_PORT", "3306")),
-                           user=os.environ.get("MYSQL_USER", "root"),
-                           password=env_password(),
-                           database=os.environ.get("MYSQL_DB", "gaokao"),
-                           charset="utf8mb4", autocommit=False)
-    cur = conn.cursor()
-    university_map = load_university_map(cur)
-
     score_rows = []
-    school_rows = []
+    admissions = {}
     summary = []
     for category, seg_name, max_score, toudang_name in (
             ("物理类", "physics_segments", 699, "physics_toudang"),
@@ -221,49 +203,59 @@ def main():
         segments = parse_segments(seg_name, max_score)
         toudang = parse_toudang(toudang_name)
         score_rows.extend(build_score_rows(segments, category))
-        school_rows.extend(build_school_rows(toudang, category, university_map))
+        admissions[category] = toudang
         summary.append((category, len(segments), len(toudang)))
 
+    if args.apply:
+        with refresh_transaction() as cur:
+            lock_dataset(cur)
+            school_rows = build_and_check(admissions, score_rows, load_university_map(cur))
+            save_rows(cur, score_rows, school_rows)
+    else:
+        school_rows = build_and_check(admissions, score_rows, {})
     print("解析结果：")
-    for category, scores, admissions in summary:
-        print(f"  {category}: 一分一段 {scores} 个分数段；本科批投档 {admissions} 个院校专业组")
-    print(f"待写入 score_ranking: {len(score_rows)} 行")
-    print(f"待写入 school_admission_score: {len(school_rows)} 行")
+    for category, scores, parsed in summary:
+        print(f"  {category}: 一分一段 {scores} 个分数段，投档表解析 {parsed} 行，有效投档 {EXPECTED_SCHOOLS[category]} 行")
+    print(f"score_ranking: {len(score_rows)} 行")
+    print(f"school_admission_score: {len(school_rows)} 行")
 
     if not args.apply:
         print("\n[dry-run] 未写入数据库。确认无误后执行 --apply")
-        conn.close()
-        return
+    else:
+        print("写入完成")
 
-    cur.execute("DELETE FROM score_ranking WHERE province=%s AND exam_year=%s AND category IN (%s,%s)",
-                ("广东", 2026, "物理类", "历史类"))
-    cur.execute("DELETE FROM school_admission_score WHERE province=%s AND exam_year=%s AND category IN (%s,%s)",
-                ("广东", 2026, "物理类", "历史类"))
 
-    cur.executemany("""INSERT INTO score_ranking
-        (exam_year, category, batch, control_line, score, score_value, segment_count,
-         cumulative_count, rank_range, historical_score, province)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", score_rows)
-    cur.executemany("""INSERT INTO school_admission_score
-        (exam_year, school_name, school_code, category, batch, enroll_type, major_group,
-         subject_requirement, enroll_count, min_score, min_rank, batch_line_diff,
-         school_province, school_nature, is_985, is_211, province)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", school_rows)
-    conn.commit()
+def build_and_check(admissions, score_rows, university_map):
+    school_rows = []
+    for category, rows in admissions.items():
+        school_rows.extend(build_school_rows(rows, category, university_map))
+    expected = {(c, b): EXPECTED_BANDS[c] for c, batches in CATEGORY_CONTROL.items() for b in batches}
+    if Counter((row[1], row[2]) for row in score_rows) != expected:
+        raise ValueError("广东 2026 一分一段科类、批次或数量异常")
+    if Counter(row[3] for row in school_rows) != EXPECTED_SCHOOLS:
+        raise ValueError(f"广东 2026 投档行数异常，预期 {EXPECTED_SCHOOLS}")
+    if len({(row[2], row[3], row[6]) for row in school_rows}) != len(school_rows):
+        raise ValueError("广东 2026 投档院校代码、科类和专业组重复")
+    return school_rows
 
-    cur.execute("SELECT COUNT(*) FROM score_ranking WHERE province=%s AND exam_year=%s", ("广东", 2026))
-    score_count = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM school_admission_score WHERE province=%s AND exam_year=%s", ("广东", 2026))
-    school_count = cur.fetchone()[0]
-    cur.execute("""SELECT category, batch, control_line, COUNT(*), MAX(cumulative_count)
-                   FROM score_ranking WHERE province=%s AND exam_year=%s GROUP BY category,batch,control_line""",
-                ("广东", 2026))
-    print("写入完成：score_ranking", score_count, "行；school_admission_score", school_count, "行")
-    for row in cur.fetchall():
-        print("  ", row)
-    cur.close()
-    conn.close()
+
+def save_rows(cur, score_rows, school_rows):
+    merge_supplement(cur, "score_ranking", """
+        exam_year category batch control_line score score_value segment_count
+        cumulative_count rank_range historical_score province
+        """, score_rows, {"province": "广东", "exam_year": 2026},
+        "category batch score_value", "control_line segment_count cumulative_count rank_range")
+    merge_supplement(cur, "school_admission_score", """
+        exam_year school_name school_code category batch enroll_type major_group
+        subject_requirement enroll_count min_score min_rank batch_line_diff
+        school_province school_nature is_985 is_211 province
+        """, school_rows, {"province": "广东", "exam_year": 2026, "batch": "本科批"},
+        "category school_code major_group enroll_type", "enroll_count min_score min_rank batch_line_diff")
+    mark_coverage(cur, "广东", 2026, CATEGORY_CONTROL, "ranking", "COMPLETE", "普通类本科、专科一分一段和控制线")
+    mark_coverage(cur, "广东", 2026, CATEGORY_CONTROL, "school_score", "PARTIAL", "仅普通类本科批院校专业组投档")
+    publish_version(cur)
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()

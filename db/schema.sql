@@ -215,3 +215,14 @@ CREATE TABLE IF NOT EXISTS score_filter_options (
   PRIMARY KEY (province, exam_year, dim, value),
   KEY idx_dim_scope (dim, province, exam_year)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='录取检索筛选器预聚合选项';
+
+CREATE TABLE IF NOT EXISTS dataset_coverage (
+  province VARCHAR(16) NOT NULL,
+  exam_year SMALLINT UNSIGNED NOT NULL,
+  category VARCHAR(32) NOT NULL,
+  dataset VARCHAR(24) NOT NULL COMMENT 'plan, major_score, school_score, ranking',
+  status VARCHAR(16) NOT NULL COMMENT 'COMPLETE, PARTIAL 或 UNKNOWN',
+  source_note VARCHAR(255) DEFAULT NULL,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (province, exam_year, category, dataset)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='按数据来源区分覆盖范围';
