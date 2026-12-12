@@ -145,7 +145,17 @@ public class UniversityService {
         }
         wrapper.orderByDesc(SchoolAdmissionScore::getExamYear)
                 .orderByDesc(SchoolAdmissionScore::getMinScore);
-        return schoolScoreMapper.selectList(wrapper);
+        var rows = schoolScoreMapper.selectList(wrapper);
+        var missing = new LinkedHashMap<Long, SchoolAdmissionScore>();
+        rows.stream().filter(r -> r.getMinRank() == null && r.getMinScore() != null)
+                .forEach(r -> missing.put(r.getId(), r));
+        if (!missing.isEmpty()) {
+            for (var e : schoolScoreMapper.estimates("school_score", List.copyOf(missing.keySet()))) {
+                var row = missing.get(e.scoreId());
+                if (row.getMinScore() == e.scoreValue()) row.setEstimatedRankRange(e.rankRange());
+            }
+        }
+        return rows;
     }
 
     /**
@@ -170,7 +180,17 @@ public class UniversityService {
         }
         wrapper.orderByDesc(MajorAdmissionScore::getExamYear)
                 .orderByDesc(MajorAdmissionScore::getMinScore);
-        return majorScoreMapper.selectList(wrapper);
+        var rows = majorScoreMapper.selectList(wrapper);
+        var missing = new LinkedHashMap<Long, MajorAdmissionScore>();
+        rows.stream().filter(r -> r.getMinRank() == null && r.getMinScore() != null)
+                .forEach(r -> missing.put(r.getId(), r));
+        if (!missing.isEmpty()) {
+            for (var e : schoolScoreMapper.estimates("major_score", List.copyOf(missing.keySet()))) {
+                var row = missing.get(e.scoreId());
+                if (row.getMinScore() == e.scoreValue()) row.setEstimatedRankRange(e.rankRange());
+            }
+        }
+        return rows;
     }
 
     /**

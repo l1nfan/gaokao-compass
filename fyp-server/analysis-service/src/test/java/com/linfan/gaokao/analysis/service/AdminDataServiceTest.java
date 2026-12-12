@@ -84,9 +84,10 @@ class AdminDataServiceTest {
                 school_name VARCHAR, plan_count INT);
             INSERT INTO enrollment_plan VALUES (2025,'广东','物理类','甲',30), (2025,'广东','理科','乙',40);
             CREATE TABLE major_admission_score(exam_year INT, province VARCHAR, category VARCHAR,
-                school_name VARCHAR, min_score INT, min_rank INT);
-            INSERT INTO major_admission_score VALUES (2025,'广东','物理类','甲',590,20000),
-               (2026,'广东','物理类','甲',610,9000), (2025,'广东','理科','乙',500,90000);
+                school_name VARCHAR, min_score INT, min_rank INT, major_note VARCHAR);
+            INSERT INTO major_admission_score VALUES (2025,'广东','物理类','甲',590,20000,NULL),
+               (2025,'广东','物理类','甲',510,99999,'专业投档口径'),
+               (2026,'广东','物理类','甲',610,9000,NULL), (2025,'广东','理科','乙',500,90000,NULL);
             CREATE TABLE score_ranking(exam_year INT, province VARCHAR, category VARCHAR, batch VARCHAR, control_line INT);
             INSERT INTO score_ranking VALUES (2026,'广东','物理类','本科批',425);
             """);

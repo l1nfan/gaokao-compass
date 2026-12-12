@@ -132,8 +132,9 @@ public class AdminDataService {
                         + "FROM enrollment_plan WHERE province = ? AND category IN (" + categoryIn + ") "
                         + "GROUP BY exam_year, category", categoryArgs), executor);
         CompletableFuture<List<Map<String, Object>>> scoreFuture = CompletableFuture.supplyAsync(
-                () -> jdbc.queryForList("SELECT exam_year AS examYear, category, ROUND(AVG(min_score)) AS avgScore, "
-                        + "ROUND(AVG(min_rank)) AS avgRank, COUNT(*) AS recordCount, "
+                () -> jdbc.queryForList("SELECT exam_year AS examYear, category, "
+                        + "ROUND(AVG(CASE WHEN major_note LIKE '%专业投档口径%' THEN NULL ELSE min_score END)) AS avgScore, "
+                        + "ROUND(AVG(CASE WHEN major_note LIKE '%专业投档口径%' THEN NULL ELSE min_rank END)) AS avgRank, COUNT(*) AS recordCount, "
                         + "COUNT(DISTINCT school_name) AS schoolCount "
                         + "FROM major_admission_score WHERE province = ? AND category IN (" + categoryIn + ") "
                         + "GROUP BY exam_year, category", categoryArgs), executor);
@@ -336,8 +337,43 @@ public class AdminDataService {
         result.put("majorStatsUpdatedAt", queryOne("SELECT MAX(updated_at) FROM major_stats"));
         result.put("dedupEnabled", "true".equals(configValue("data.dedup.enabled")));
         result.put("dataVersion", configValue("data.version"));
-        result.put("note", "使用 scripts/import_data.py 初始化空表，更新招生计划后可重建专业聚合表。");
+        result.put("imports", jdbc.queryForList("""
+                SELECT dataset,source_url AS sourceUrl, source_sha256 AS sha256, row_count AS rowCount,
+                       note, imported_at AS importedAt FROM data_import_log ORDER BY id DESC LIMIT 50
+                """));
+        result.put("note", "来源核对按实际入库范围统计。未核验的范围不能据此推断为完整招生目录。");
         return result;
+    }
+
+    public List<Map<String, Object>> batchCoverage(String province, int year) {
+        if (!StringUtils.hasText(province) || province.length() > 16 || year < 2000 || year > 2100) {
+            throw new BizException("请核对省份和年份");
+        }
+        String p = province.trim();
+        return jdbc.queryForList("""
+                SELECT x.category, x.batch, x.dataset, x.n AS recordCount, x.incomplete,
+                       COALESCE(c.status,'UNKNOWN') AS scopeStatus, c.source_note AS note,
+                       c.updated_at AS updatedAt
+                FROM (
+                  SELECT category, batch, 'plan' dataset, COUNT(*) n, SUM(plan_count IS NULL) incomplete
+                    FROM enrollment_plan WHERE province=? AND exam_year=? GROUP BY category,batch
+                  UNION ALL
+                  SELECT category, batch, 'school_score', COUNT(*),
+                         SUM(COALESCE(filed_count,1)>0 AND (min_score IS NULL OR min_rank IS NULL))
+                    FROM school_admission_score WHERE province=? AND exam_year=? GROUP BY category,batch
+                  UNION ALL
+                  SELECT category, batch, 'major_score', COUNT(*), SUM(min_score IS NULL OR min_rank IS NULL)
+                    FROM major_admission_score WHERE province=? AND exam_year=? GROUP BY category,batch
+                  UNION ALL
+                  SELECT category, COALESCE(batch,'未分批次'), 'ranking', COUNT(*), SUM(control_line IS NULL)
+                    FROM score_ranking WHERE province=? AND exam_year=? GROUP BY category,batch
+                  UNION ALL
+                  SELECT category, batch, 'control_line', COUNT(*), 0 FROM official_control_line
+                    WHERE province=? AND exam_year=? GROUP BY category,batch
+                ) x LEFT JOIN dataset_coverage c ON c.province=? AND c.exam_year=?
+                     AND c.category=x.category AND c.dataset=x.dataset
+                ORDER BY x.category, x.batch, x.dataset
+                """, p, year, p, year, p, year, p, year, p, year, p, year);
     }
 
     public Map<String, Object> publicNotice() {

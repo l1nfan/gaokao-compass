@@ -29,29 +29,36 @@ public interface ScoreRankingMapper extends BaseMapper<ScoreRanking> {
             + "historical_score AS historicalScore, control_line AS controlLine, province ";
 
     /**
-     * 考生省份选项。
+     * 考生省份选项。独立控制线不增加分段条数，允许查到仅有控制线的省份。
      */
-    @Select("SELECT province AS value, COUNT(*) AS count FROM score_ranking "
-            + "GROUP BY province ORDER BY count DESC")
+    @Select("SELECT province AS `value`, MAX(n) AS count FROM ("
+            + "SELECT province, COUNT(*) AS n FROM score_ranking GROUP BY province "
+            + "UNION ALL SELECT DISTINCT province, 0 FROM official_control_line"
+            + ") opts GROUP BY province ORDER BY count DESC, province")
     List<Map<String, Object>> selectProvinceOptions();
 
     /**
      * 年份选项。
      */
-    @Select("SELECT exam_year AS value, COUNT(*) AS count FROM score_ranking "
-            + "GROUP BY exam_year ORDER BY value DESC")
+    @Select("SELECT exam_year AS `value`, MAX(n) AS count FROM ("
+            + "SELECT exam_year, COUNT(*) AS n FROM score_ranking GROUP BY exam_year "
+            + "UNION ALL SELECT DISTINCT exam_year, 0 FROM official_control_line"
+            + ") opts GROUP BY exam_year ORDER BY exam_year DESC")
     List<Map<String, Object>> selectYearOptions();
 
     /**
      * 科类选项（随省份/年份动态变化）。
      */
-    @Select("<script>"
-            + "SELECT category AS value, COUNT(*) AS count FROM score_ranking "
-            + "<where>"
+    String SCOPE = "<where>"
             + "  <if test='province != null and province != \"\"'>AND province = #{province}</if>"
             + "  <if test='examYear != null'>AND exam_year = #{examYear}</if>"
-            + "</where>"
-            + "GROUP BY category ORDER BY count DESC"
+            + "</where>";
+
+    @Select("<script>"
+            + "SELECT category AS `value`, MAX(n) AS count FROM ("
+            + "SELECT category, COUNT(*) AS n FROM score_ranking " + SCOPE + " GROUP BY category "
+            + "UNION ALL SELECT DISTINCT category, 0 FROM official_control_line " + SCOPE
+            + ") opts GROUP BY category ORDER BY count DESC, category"
             + "</script>")
     List<Map<String, Object>> selectCategoryOptions(@Param("province") String province,
                                                    @Param("examYear") Integer examYear);
@@ -60,7 +67,7 @@ public interface ScoreRankingMapper extends BaseMapper<ScoreRanking> {
      * 批次选项（随省份/年份/科类动态变化）。
      */
     @Select("<script>"
-            + "SELECT batch AS value, COUNT(*) AS count FROM score_ranking "
+            + "SELECT batch AS `value`, COUNT(*) AS count FROM score_ranking "
             + "<where>"
             + "  AND batch IS NOT NULL AND batch &lt;&gt; ''"
             + "  <if test='province != null and province != \"\"'>AND province = #{province}</if>"
@@ -158,13 +165,19 @@ public interface ScoreRankingMapper extends BaseMapper<ScoreRanking> {
                                           @Param("rank") int rank);
 
     /**
-     * 指定省份/年份/科类下各批次控制线。
+     * 指定省份/年份/科类下各批次控制线。另表中的计划类型不可省略，
+     * 仅在这里展示，不参与无计划类型的位次换算、专业线差和录取概率计算。
      */
     @Select("<script>"
-            + "SELECT batch AS batch, MAX(control_line) AS controlLine FROM score_ranking "
+            + "SELECT batch AS batch, MAX(control_line) AS controlLine, NULL AS sourceUrl FROM score_ranking "
             + "WHERE province = #{province} AND exam_year = #{examYear} AND category = #{category} "
             + "  AND control_line IS NOT NULL "
-            + "GROUP BY batch ORDER BY controlLine DESC"
+            + "GROUP BY batch "
+            + "UNION ALL "
+            + "SELECT CONCAT(batch, '·', plan_type) AS batch, control_line AS controlLine, source_url AS sourceUrl "
+            + "FROM official_control_line "
+            + "WHERE province = #{province} AND exam_year = #{examYear} AND category = #{category} "
+            + "ORDER BY controlLine DESC, batch"
             + "</script>")
     List<Map<String, Object>> selectControlLines(@Param("province") String province,
                                                  @Param("examYear") Integer examYear,

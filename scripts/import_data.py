@@ -30,7 +30,8 @@ PROVINCE_MAP = {
     "hai_nan": "海南", "he_bei": "河北", "he_nan": "河南", "hei_long_jiang": "黑龙江",
     "hu_bei": "湖北", "hu_nan": "湖南", "ji_lin": "吉林", "jiang_su": "江苏",
     "jiang_xi": "江西", "liao_ning": "辽宁", "nei_meng_gu": "内蒙古", "ning_xia": "宁夏",
-    "qing_hai": "青海", "shan_dong": "山东", "shan_xi": "山西", "shan_xi_sh": "陕西",
+    # 原始 Arrow 包用 shan_xi 表示陕西，shan_xi_sh 表示山西。中文省名原样保留。
+    "qing_hai": "青海", "shan_dong": "山东", "shan_xi": "陕西", "shan_xi_sh": "山西",
     "shang_hai": "上海", "si_chuan": "四川", "tian_jin": "天津", "xi_zang": "西藏",
     "xin_jiang": "新疆", "yun_nan": "云南", "zhe_jiang": "浙江",
 }
@@ -216,10 +217,6 @@ TASKS = {
     "ranking": ("score_ranking", "score_ranking_ds", build_ranking),
 }
 
-# 原始 2022–2025 归档包的行数，招生计划为整行去重后的数量。
-ARCHIVE_ROWS = {"school_score": 529537, "major_score": 2523124, "plan": 3286744, "ranking": 117314}
-
-
 def initialize_empty_tables(cur, selected, tmp):
     lock_dataset(cur)
     changed = set()
@@ -246,14 +243,12 @@ def initialize_empty_tables(cur, selected, tmp):
         if inserted != expected:
             raise ValueError(f"{table} 应写入 {expected} 行，实际写入 {inserted} 行")
         if key != "university":
-            # 小样本或自备的其他年份数据不标为完整。
-            status = "COMPLETE" if inserted == ARCHIVE_ROWS[key] else "UNKNOWN"
+            # 行数校验只证明文件已完整入库，实际招生范围须另行核验。
             cur.execute("DELETE FROM dataset_coverage WHERE dataset=%s", (key,))
             cur.execute(f"""INSERT INTO dataset_coverage
                         (province, exam_year, category, dataset, status, source_note)
-                        SELECT DISTINCT province, exam_year, category, %s,
-                               CASE WHEN exam_year BETWEEN 2022 AND 2025 THEN %s ELSE 'UNKNOWN' END,
-                               %s FROM {table}""", (key, status, ds_name))
+                        SELECT DISTINCT province, exam_year, category, %s, 'UNKNOWN',
+                               %s FROM {table}""", (key, ds_name))
         print(f"[{key}] 已校验 {inserted} 行，等待整批提交", flush=True)
         changed.add(key)
     if "plan" in changed:

@@ -65,6 +65,12 @@ public class AdminDataController {
         return Result.ok(adminDataService.importStatus());
     }
 
+    @GetMapping("/import/coverage")
+    public Result<List<Map<String, Object>>> coverage(@RequestParam String province, @RequestParam int examYear) {
+        requireAdmin();
+        return Result.ok(adminDataService.batchCoverage(province, examYear));
+    }
+
     /**
      * 重建专业聚合统计表（数据导入/去重后使用）。
      */

@@ -70,6 +70,8 @@ CREATE TABLE school_admission_score (
   enroll_type          VARCHAR(64)  NOT NULL                COMMENT '招生类型（普通类/中外合作…）',
   major_group          VARCHAR(32)  DEFAULT NULL            COMMENT '专业组（如"（102）"）',
   subject_requirement  VARCHAR(64)  DEFAULT NULL            COMMENT '选科要求',
+  plan_count           INT UNSIGNED DEFAULT NULL            COMMENT '本组计划人数',
+  filed_count          INT UNSIGNED DEFAULT NULL            COMMENT '本组投档人数，零投档不产生最低分',
   enroll_count         INT UNSIGNED DEFAULT NULL            COMMENT '录取人数',
   min_score            SMALLINT UNSIGNED DEFAULT NULL       COMMENT '最低分数',
   min_rank             INT UNSIGNED DEFAULT NULL            COMMENT '最低分位（位次）',
@@ -226,3 +228,60 @@ CREATE TABLE IF NOT EXISTS dataset_coverage (
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (province, exam_year, category, dataset)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='按数据来源区分覆盖范围';
+
+CREATE TABLE IF NOT EXISTS admission_mapping (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  province VARCHAR(16) NOT NULL,
+  category VARCHAR(32) NOT NULL,
+  target_year SMALLINT UNSIGNED NOT NULL,
+  history_year SMALLINT UNSIGNED NOT NULL,
+  target_school VARCHAR(128) NOT NULL,
+  target_major VARCHAR(128) NOT NULL,
+  target_batch VARCHAR(32) NOT NULL,
+  target_group VARCHAR(32) NOT NULL DEFAULT '',
+  history_school VARCHAR(128) NOT NULL,
+  history_major VARCHAR(128) NOT NULL,
+  history_batch VARCHAR(32) NOT NULL,
+  history_group VARCHAR(32) NOT NULL DEFAULT '',
+  project VARCHAR(64) NOT NULL,
+  source_note VARCHAR(512) NOT NULL,
+  verified TINYINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mapping (province, category, target_year, history_year,
+                         target_school, target_major, target_batch, target_group, project),
+  CHECK (history_year < target_year AND verified IN (0,1) AND CHAR_LENGTH(TRIM(source_note)) > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='人工核验的跨年招生项目，组号不带括号';
+
+CREATE TABLE IF NOT EXISTS data_import_log (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  dataset VARCHAR(24) NOT NULL,
+  source_url VARCHAR(1024) NOT NULL,
+  source_sha256 CHAR(64) NOT NULL,
+  row_count INT UNSIGNED NOT NULL,
+  data_version VARCHAR(64) NOT NULL,
+  note VARCHAR(512) NOT NULL,
+  imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_source (dataset,source_sha256)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='与导入事务一起提交的原件摘要和校验数量';
+
+CREATE TABLE IF NOT EXISTS admission_rank_estimate (
+  dataset VARCHAR(24) NOT NULL,
+  score_id BIGINT UNSIGNED NOT NULL,
+  score_value SMALLINT UNSIGNED NOT NULL,
+  first_rank INT UNSIGNED NOT NULL,
+  last_rank INT UNSIGNED NOT NULL,
+  PRIMARY KEY (dataset, score_id),
+  CHECK (first_rank > 0 AND first_rank <= last_rank)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一分一段推算同分区间，独立于公布位次';
+
+CREATE TABLE IF NOT EXISTS official_control_line (
+  province VARCHAR(16) NOT NULL,
+  exam_year SMALLINT UNSIGNED NOT NULL,
+  category VARCHAR(32) NOT NULL,
+  batch VARCHAR(32) NOT NULL,
+  plan_type VARCHAR(32) NOT NULL,
+  control_line SMALLINT UNSIGNED NOT NULL,
+  source_url VARCHAR(512) NOT NULL,
+  PRIMARY KEY (province,exam_year,category,batch,plan_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='有招生类型限定的官方控制线，仅供对应类别查询';

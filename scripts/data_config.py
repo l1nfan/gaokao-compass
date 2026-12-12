@@ -1,4 +1,5 @@
 """数据导入、修复和统计脚本共用配置。进程环境变量优先于 fyp-server/.env。"""
+import hashlib
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -44,6 +45,19 @@ def publish_version(cur):
     cur.execute("UPDATE sys_config SET config_value=%s WHERE config_key='data.version'", (uuid4().hex,))
     if cur.rowcount != 1:
         raise RuntimeError("无法发布数据版本，请检查数据库迁移")
+
+
+def record_import(cur, dataset, source_url, file_path, row_count, note):
+    digest = hashlib.sha256()
+    with Path(file_path).open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    cur.execute("""INSERT INTO data_import_log
+        (dataset,source_url,source_sha256,row_count,note,data_version)
+        SELECT %s,%s,%s,%s,%s,config_value FROM sys_config WHERE config_key='data.version'""",
+        (dataset, source_url, digest.hexdigest(), row_count, note))
+    if cur.rowcount != 1:
+        raise RuntimeError("导入凭证写入失败")
 
 
 def mark_coverage(cur, province, year, categories, dataset, status, note):

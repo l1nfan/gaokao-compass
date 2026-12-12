@@ -26,6 +26,11 @@ public class MajorAdmissionScore {
     private Integer enrollCount;
     private Integer minScore;
     private Integer minRank;
+    @TableField(exist = false)
+    private String estimatedRankRange;
+
+    public String getEstimatedRankRange() { return estimatedRankRange; }
+    public void setEstimatedRankRange(String value) { estimatedRankRange = value; }
     private String schoolProvince;
     private String schoolNature;
     @TableField("is_985")

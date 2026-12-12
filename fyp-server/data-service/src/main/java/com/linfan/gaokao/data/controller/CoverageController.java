@@ -26,9 +26,18 @@ public class CoverageController {
     public Result<List<Map<String, Object>>> coverage(@RequestParam(required = false) String province,
                                                        @RequestParam(required = false) Integer examYear,
                                                        @RequestParam(required = false) String category) {
-        var rows = cache.get("coverage", PublicQueryCache.ROWS, () -> jdbc.queryForList("""
-                SELECT province, exam_year AS examYear, category, dataset, status, source_note AS sourceNote
-                FROM dataset_coverage ORDER BY exam_year DESC, province, category, dataset
+        var rows = cache.get("coverage-v2", PublicQueryCache.ROWS, () -> jdbc.queryForList("""
+                SELECT c.province, c.exam_year AS examYear, c.category, c.dataset, c.status,
+                       c.source_note AS sourceNote, r.min_score AS rankingMinScore
+                FROM dataset_coverage c
+                LEFT JOIN (
+                    SELECT exam_year, province, category, MIN(score_value) AS min_score
+                    FROM score_ranking
+                    WHERE score_value IS NOT NULL AND cumulative_count IS NOT NULL
+                    GROUP BY exam_year, province, category
+                ) r ON c.dataset = 'ranking' AND c.province = r.province
+                    AND c.exam_year = r.exam_year AND c.category = r.category
+                ORDER BY c.exam_year DESC, c.province, c.category, c.dataset
                 """));
         return Result.ok(rows.stream()
                 .filter(row -> !StringUtils.hasText(province) || province.trim().equals(row.get("province")))

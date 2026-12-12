@@ -22,8 +22,20 @@ public class SchoolAdmissionScore {
     private String majorGroup;
     private String subjectRequirement;
     private Integer enrollCount;
+    private Integer planCount;
+    private Integer filedCount;
+
+    public Integer getPlanCount() { return planCount; }
+    public void setPlanCount(Integer value) { planCount = value; }
+    public Integer getFiledCount() { return filedCount; }
+    public void setFiledCount(Integer value) { filedCount = value; }
     private Integer minScore;
     private Integer minRank;
+    @TableField(exist = false)
+    private String estimatedRankRange;
+
+    public String getEstimatedRankRange() { return estimatedRankRange; }
+    public void setEstimatedRankRange(String value) { estimatedRankRange = value; }
     private Integer batchLineDiff;
     private String schoolProvince;
     private String schoolNature;

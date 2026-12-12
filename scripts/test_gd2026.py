@@ -52,21 +52,23 @@ check("物理本科控制线 425、历史本科 440", any(r[0] == "物理类" an
       and any(r[0] == "历史类" and r[1] == "本科批" and r[2] == 440 for r in rows))
 
 print("\n=== 2026 本科批投档线 ===")
-cur.execute("""SELECT category, COUNT(*), COUNT(DISTINCT school_name)
-               FROM school_admission_score WHERE province='广东' AND exam_year=2026
+cur.execute("""SELECT category,COUNT(*),COUNT(min_score),COUNT(min_rank),
+                      SUM(filed_count=0 AND min_score IS NULL AND min_rank IS NULL),SUM(plan_count),SUM(filed_count)
+               FROM school_admission_score WHERE province='广东' AND exam_year=2026 AND batch='本科批'
+               AND category IN ('物理类','历史类') AND filed_count IS NOT NULL
                GROUP BY category ORDER BY category""")
 school_rows = cur.fetchall()
 print("  ", school_rows)
-check("物理/历史 2026 投档线已入库", len(school_rows) == 2
-      and all(r[1] > 1000 for r in school_rows))
-cur.execute("""SELECT min_score, min_rank, batch_line_diff, school_province, is_985
+check("广东 2026 本科批 6043 条有效投档、4 组零投档及两科计划和投档总数", {r[0]:r[1:] for r in school_rows} == {
+    "物理类": (4250, 4248, 4248, 2, 246816, 239161), "历史类": (1797, 1795, 1795, 2, 75031, 74979)})
+cur.execute("""SELECT min_score, min_rank, batch_line_diff, school_province, is_985, plan_count, filed_count
                FROM school_admission_score
-               WHERE province='广东' AND exam_year=2026 AND category='物理类'
+               WHERE province='广东' AND exam_year=2026 AND category='物理类' AND batch='本科批'
                  AND school_name='北京大学' AND major_group='（205）'""")
 pg = cur.fetchone()
 print("   北大物理205:", pg)
 check("北大物理投档线解析正确", pg is not None and pg[0] == 690 and pg[1] == 110
-      and pg[2] == 265 and pg[3] == "北京" and pg[4] == 1, pg)
+      and pg[2:] == (265, "北京", 1, 40, 42), pg)
 
 print("\n=== 2026 一分一段换算/控制线接口 ===")
 status, body = call("GET", "/api/data/ranking/score-to-rank?province=%E5%B9%BF%E4%B8%9C"
@@ -97,6 +99,11 @@ check("游客可用 2026 推荐", status == 200 and body.get("code") == 0
 if data.get("planCoverage") != "COMPLETE" and data.get("referenceOnly"):
     check("缺少目标年计划时逐项标明仅供历史参考", all(
         item.get("referenceOnly") is True for group in layers.values() for item in group["items"]))
+if data.get("planCoverage") == "PARTIAL" and not data.get("referenceOnly"):
+    refs = (data.get("historicalReferences") or {}).get("items", [])
+    check("部分计划下历史参考与正式推荐分开", bool(refs)
+          and all(item.get("referenceOnly") is True for item in refs)
+          and not any(item.get("referenceOnly") for group in layers.values() for item in group["items"]))
 status, coverage = call("GET", "/api/data/coverage")
 gd = {(v["dataset"], v["category"]): v["status"] for v in coverage.get("data") or []
       if v["province"] == "广东" and v["examYear"] == 2026}
@@ -113,10 +120,15 @@ check("2026 投档院校省份/水印校名已清洗", school_unknown == 0 and d
       f"unknown={school_unknown}, dirty={dirty_names}")
 
 print("\n=== 专业级 2026 数据状态 ===")
-cur.execute("SELECT COUNT(*) FROM major_admission_score WHERE province='广东' AND exam_year=2026")
-major_count = cur.fetchone()[0]
-print("  major_admission_score 2026 行数:", major_count)
-check("已补深圳大学公开的 2026 专业级数据", major_count >= 145, major_count)
+cur.execute("""SELECT category, COUNT(*),COUNT(DISTINCT major_group)
+               FROM major_admission_score WHERE province='广东' AND exam_year=2026 AND batch='本科批'
+               AND school_code='10590' GROUP BY category""")
+major_counts = {c:(n,g) for c,n,g in cur.fetchall()}
+check("深大 145 条专业录取对应 39 个专业组", major_counts == {"物理类": (105,31), "历史类": (40,8)}, major_counts)
+cur.execute("""SELECT COUNT(enroll_count),SUM(enroll_count),SUM(filed_count) FROM school_admission_score
+               WHERE province='广东' AND exam_year=2026 AND batch='本科批' AND school_code='10590'""")
+counts = cur.fetchone()
+check("深大专业组实录与投档人数分别记录", counts == (39,4746,4748), counts)
 status, body = call("GET", "/api/data/score/filters?province=%E5%B9%BF%E4%B8%9C&examYear=2026")
 filters = body.get("data") or {}
 cur.execute("SELECT category, COUNT(*) FROM major_admission_score WHERE province='广东' "

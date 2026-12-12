@@ -147,7 +147,7 @@ class DataRepairTests(unittest.TestCase):
                 segment_count,cumulative_count,rank_range,historical_score,province);
             CREATE TABLE school_admission_score(id INTEGER PRIMARY KEY, exam_year,school_name,school_code,category,batch,enroll_type,
                 major_group,subject_requirement,enroll_count,min_score,min_rank,batch_line_diff,school_province,
-                school_nature,is_985,is_211,province);
+                school_nature,is_985,is_211,province,plan_count,filed_count);
             INSERT INTO school_admission_score(exam_year,province,category,batch)
                 VALUES(2026,'广东','物理类','专科批'),(2025,'广东','物理类','本科批'),
                       (2026,'广东','物理类','本科批');
@@ -166,6 +166,7 @@ class DataRepairTests(unittest.TestCase):
         self.assertEqual(publish.call_count, 2)
 
     @patch("import_2026_major_szu.EXPECTED", {"物理类": 1})
+    @patch("import_2026_major_szu.EXPECTED_GROUPS", {"物理类": (1, 30)})
     @patch("import_2026_major_szu.lock_dataset")
     @patch("import_2026_major_szu.mark_coverage")
     @patch("import_2026_major_szu.publish_version")
@@ -175,12 +176,14 @@ class DataRepairTests(unittest.TestCase):
             CREATE TABLE major_admission_score(id INTEGER PRIMARY KEY, exam_year,school_name,school_code,
                 category,batch,major_name,major_code,major_group,major_note,subject_requirement,enroll_count,
                 min_score,min_rank,school_province,school_nature,is_985,is_211,province);
-            CREATE TABLE school_admission_score(exam_year,province,school_name,school_code);
+            CREATE TABLE school_admission_score(id INTEGER PRIMARY KEY,exam_year,province,school_name,
+                school_code,category,batch,major_group,enroll_count);
+            INSERT INTO school_admission_score VALUES (1,2026,'广东','深圳大学','10590','物理类','本科批','（230）',NULL);
             INSERT INTO major_admission_score(exam_year,school_name,category,batch,major_name,province)
                 VALUES(2026,'深圳大学','物理类','本科批','补录专业','广东'),
                       (2026,'乙大学','物理类','本科批','计算机','广东');
         """)
-        record = ("物理类", 230, "计算机学院", "计算机", None, 625, 9999, None)
+        record = ("物理类", 230, "计算机学院", "计算机", 30, 625, 9999, None)
         sz.save_records(self.cur, [record])
         self.cur.execute("UPDATE major_admission_score SET major_code='023', enroll_count=20 WHERE id=3")
         sz.save_records(self.cur, [record])

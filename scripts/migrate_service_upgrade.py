@@ -7,6 +7,7 @@ from data_config import mysql_settings, open_database, publish_version
 from init_database import schema_statements
 
 FIELDS = {
+    "school_admission_score": "plan_count filed_count",
     "sys_user": "temporary_password_expires_at",
     "volunteer_plan": "subject_choice student_user_id model_version data_version evaluated_at",
     "volunteer_item": "major_code enroll_type major_note eligibility eligibility_note reference_only history_scope evaluation_reason",
@@ -34,8 +35,10 @@ def pending_changes(cur):
                 additions.append(f"ADD COLUMN {definition}")
         if additions:
             yield f"ALTER TABLE {table} " + ", ".join(additions)
-    if ("dataset_coverage", "dataset") not in columns:
-        yield ddl["dataset_coverage"]
+    for table in ("dataset_coverage", "admission_mapping", "data_import_log", "admission_rank_estimate",
+                  "official_control_line"):
+        if not any(name == table for name, _ in columns):
+            yield ddl[table]
 
 
 def seed_coverage(cur, original):
@@ -45,12 +48,12 @@ def seed_coverage(cur, original):
         for province, year, category in cur.fetchall():
             status, note = "UNKNOWN", "历史导入，数据范围待确认"
             if original and 2022 <= year <= 2025:
-                status, note = "COMPLETE", "项目历史全量包"
+                note = "项目历史归档，未逐批次核验"
             elif original and province == "广东" and year == 2026 and category in ("物理类", "历史类"):
                 status, note = {
-                    "major_score": ("PARTIAL", "仅深圳大学专业录取数据"),
-                    "school_score": ("PARTIAL", "仅普通类本科批院校专业组投档"),
-                    "ranking": ("COMPLETE", "普通类本科、专科一分一段和控制线"),
+                    "major_score": ("PARTIAL", "部分院校公开专业录取数据"),
+                    "school_score": ("PARTIAL", "已收录部分批次专业组投档"),
+                    "ranking": ("UNKNOWN", "普通类本科、专科分段待核验"),
                 }.get(key, (status, note))
             cur.execute("""INSERT INTO dataset_coverage
                     (province,exam_year,category,dataset,status,source_note) VALUES(%s,%s,%s,%s,%s,%s)
@@ -59,6 +62,12 @@ def seed_coverage(cur, original):
                     status=IF(status='UNKNOWN',%s,status)""",
                         (province, year, category, key, status, note, status, note, status))
             count += cur.rowcount
+    # 旧版把归档文件行数当成招生覆盖率，仅撤回由旧程序自动加上的完整标记。
+    cur.execute("""UPDATE dataset_coverage SET status='UNKNOWN',source_note='历史归档，未逐批次核验'
+                   WHERE exam_year BETWEEN 2022 AND 2025 AND status='COMPLETE'
+                   AND source_note IN ('项目历史全量包','school_admission_score_ds',
+                     'major_admission_score_ds','enrollment_plan_ds','score_ranking_ds')""")
+    count += cur.rowcount
     return count
 
 
