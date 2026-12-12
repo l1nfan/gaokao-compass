@@ -106,6 +106,45 @@ class VolunteerPlanServiceTest {
     }
 
     @Test
+    void recommendationExplainsMissingTableAndAcceptsAnExplicitRank() {
+        var request = new RecommendRequest();
+        request.setCategory("体育类");
+        request.setScore(550);
+        assertThatThrownBy(() -> recommendations.recommend(request)).isInstanceOf(BizException.class)
+                .hasMessageContainingAll("广东", "2026", "体育类", "暂未收录一分一段表", "填写实际位次")
+                .hasMessageNotContaining("西藏");
+
+        new JdbcTemplate(db).update("DELETE FROM score_ranking");
+        request.setCategory("物理类");
+        request.setRank(100000);
+        assertThat(candidate(request)).containsEntry("score", 550).containsEntry("rank", 100000);
+    }
+
+    @Test
+    void recommendationChecksTheMinimumAcrossAliasesAndIncludesTheBoundary() {
+        var request = new RecommendRequest();
+        request.setCategory("理科");
+        request.setScore(499);
+        assertThatThrownBy(() -> recommendations.recommend(request)).isInstanceOf(BizException.class)
+                .hasMessageContainingAll("广东", "2026", "理科", "最低收录 500 分", "499 分", "填写实际位次");
+        request.setCategory("物理类");
+        request.setRank(181480);
+        assertThat(candidate(request)).containsEntry("score", 499).containsEntry("rank", 181480);
+        request.setRank(null);
+        request.setScore(500);
+        assertThat(candidate(request)).containsEntry("rank", 181455);
+    }
+
+    @Test
+    void recommendationDistinguishesIncompleteRankFromMissingTable() {
+        new JdbcTemplate(db).update("UPDATE score_ranking SET cumulative_count = NULL WHERE score_value = 600");
+        var request = new RecommendRequest();
+        request.setScore(600);
+        assertThatThrownBy(() -> recommendations.recommend(request)).isInstanceOf(BizException.class)
+                .hasMessageContainingAll("广东", "2026", "物理类", "600 分", "位次数据不完整", "填写实际位次");
+    }
+
+    @Test
     void changedScopeDoesNotReuseProfileGrades() {
         RecommendRequest request = new RecommendRequest();
         request.setExamYear(2025);

@@ -41,7 +41,7 @@ public class ModelConfigService {
                            double thresholdBao, double thresholdWen,
                            int defaultLimit, long cacheTtlMs, String aggregateStrategy, String dataVersion) {
         public String modelVersion() {
-            return "v2/" + aggregateStrategy + "/" + weightRank + "+" + weightLine
+            return "v3/" + aggregateStrategy + "/" + weightRank + "+" + weightLine
                     + "/" + thresholdWen + "-" + thresholdBao;
         }
 
@@ -68,7 +68,7 @@ public class ModelConfigService {
         }
     }
 
-    private Settings load() {
+    Settings load() {
         Map<String, String> values = new HashMap<>();
         try {
             List<Map<String, Object>> rows = configMapper.selectAll();

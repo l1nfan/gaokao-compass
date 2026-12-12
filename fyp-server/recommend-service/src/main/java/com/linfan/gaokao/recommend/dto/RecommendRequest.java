@@ -25,8 +25,6 @@ public class RecommendRequest {
     private String schoolProvince;
     /** 批次 */
     private String batch;
-    /** 选科要求（精确匹配该批次/年份的专业选科要求） */
-    private String subjectRequirement;
     /** 是否 985（1 是 / null 不限） */
     private Integer is985;
     /** 是否 211（1 是 / null 不限） */
@@ -112,14 +110,6 @@ public class RecommendRequest {
 
     public void setBatch(String batch) {
         this.batch = batch;
-    }
-
-    public String getSubjectRequirement() {
-        return subjectRequirement;
-    }
-
-    public void setSubjectRequirement(String subjectRequirement) {
-        this.subjectRequirement = subjectRequirement;
     }
 
     public Integer getIs985() {

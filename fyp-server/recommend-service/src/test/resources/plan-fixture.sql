@@ -48,5 +48,12 @@ CREATE TABLE enrollment_plan (
     major_group VARCHAR(32), enroll_type VARCHAR(64), major_note VARCHAR(512), subject_requirement VARCHAR(64),
     plan_count INT, tuition INT
 );
-CREATE TABLE university (school_name VARCHAR(128), province VARCHAR(16), city VARCHAR(64), is_985 INT, is_211 INT);
+CREATE TABLE university (school_name VARCHAR(128), province VARCHAR(16), city VARCHAR(64), is_985 INT, is_211 INT,
+                         new_school_name VARCHAR(128), ownership VARCHAR(32), address VARCHAR(255), website VARCHAR(255));
+CREATE TABLE admission_mapping (
+    province VARCHAR(16), category VARCHAR(32), target_year INT, history_year INT,
+    target_school VARCHAR(128), target_major VARCHAR(128), target_batch VARCHAR(32), target_group VARCHAR(32),
+    history_school VARCHAR(128), history_major VARCHAR(128), history_batch VARCHAR(32), history_group VARCHAR(32),
+    project VARCHAR(64), source_note VARCHAR(255), verified INT
+);
 CREATE TABLE dataset_coverage (province VARCHAR(16), exam_year INT, category VARCHAR(32), dataset VARCHAR(24), status VARCHAR(16));

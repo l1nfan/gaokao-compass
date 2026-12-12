@@ -6,13 +6,26 @@ import java.util.Map;
 
 /** 共享门槛模型。历史必须已按年度升序排列，每年只能有一条可比记录。 */
 record CutoffModel(int rank, int year, int score, double sigmaRank, Integer lineDiff,
-                   Integer predictedScore, Double sigmaScore, List<History> history) {
+                   Integer predictedScore, Double sigmaScore, List<History> history,
+                   Integer lineSourceYear, Integer controlLineYear) {
     record History(int examYear, int minRank, int minScore, String batch, String majorGroup,
                    Integer controlLine, Integer lineDiff) {}
 
     record Prediction(double rank, Double line, double combined, String bucket) {}
 
-    static CutoffModel fit(List<Map<String, Object>> rows, int year, LineDiffCalculator calculator,
+    record Evidence(List<History> history, double weightRank, double weightLine, double thresholdBao,
+                    double thresholdWen, long rankSigma, Double scoreSigma, Integer lineSourceYear,
+                    Integer controlLineYear, String strategy) {}
+
+    Evidence evidence(boolean hasLine, ModelConfigService.Settings settings) {
+        double total = settings.weightRank() + settings.weightLine();
+        double lineWeight = hasLine && total > 0 ? settings.weightLine() / total : 0;
+        return new Evidence(history, 1 - lineWeight, lineWeight, settings.thresholdBao(), settings.thresholdWen(),
+                Math.round(sigmaRank), sigmaScore == null ? null : Math.round(sigmaScore * 10) / 10.0,
+                lineSourceYear, controlLineYear, settings.aggregateStrategy());
+    }
+
+    static CutoffModel fit(List<Map<String, Object>> rows, int year, String targetBatch, LineDiffCalculator calculator,
                            Map<String, Integer> lines) {
         if (rows.size() < 2) return null;
         List<Double> ranks = new ArrayList<>();
@@ -22,6 +35,8 @@ record CutoffModel(int rank, int year, int score, double sigmaRank, Integer line
         List<History> details = new ArrayList<>();
         Integer latestDiff = null;
         Integer cutoff = null;
+        Integer lineSourceYear = null;
+        Integer controlLineYear = null;
         for (var row : rows) {
             int y = AdmissionCatalog.number(row, "examYear");
             int rank = AdmissionCatalog.number(row, "minRank");
@@ -33,7 +48,9 @@ record CutoffModel(int rank, int year, int score, double sigmaRank, Integer line
                 latestDiff = diff;
                 diffs.add(diff.doubleValue());
                 diffYears.add(y);
-                Integer target = calculator.find(lines, year, batch);
+                Integer target = calculator.find(lines, year, targetBatch);
+                lineSourceYear = y;
+                controlLineYear = target == null ? y : year;
                 // 目标年控制线缺失时，只用同一条历史线差对应的控制线。
                 cutoff = (target == null ? control : target) + diff;
             }
@@ -46,7 +63,8 @@ record CutoffModel(int rank, int year, int score, double sigmaRank, Integer line
                 AdmissionCatalog.number(last, "minScore"),
                 ProbabilityModel.sigmaRankFloor(ProbabilityModel.weightedStats(ranks, years, year), 0.05, 50),
                 latestDiff, cutoff, diffs.isEmpty() ? null :
-                ProbabilityModel.sigmaScoreFloor(ProbabilityModel.weightedStats(diffs, diffYears, year), 6.0), List.copyOf(details));
+                ProbabilityModel.sigmaScoreFloor(ProbabilityModel.weightedStats(diffs, diffYears, year), 6.0),
+                List.copyOf(details), lineSourceYear, controlLineYear);
     }
 
     Prediction predict(long candidateRank, Integer candidateScore, ModelConfigService.Settings settings) {

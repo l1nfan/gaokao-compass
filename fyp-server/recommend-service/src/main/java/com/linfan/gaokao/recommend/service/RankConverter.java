@@ -61,6 +61,19 @@ public class RankConverter {
         return resolve(province, examYear, category, score, null).rank();
     }
 
+    BizException missingRank(String province, int year, String category, int score) {
+        var coverage = dataMapper.selectRankingCoverage(province, year, CategoryMapping.withAliases(category));
+        String scope = province + " " + year + " 年" + category;
+        if (coverage.rowCount() == 0) {
+            return new BizException(scope + "暂未收录一分一段表，请核对科类或填写实际位次");
+        }
+        if (coverage.minScore() != null && score < coverage.minScore()) {
+            return new BizException(scope + "一分一段表最低收录 " + coverage.minScore()
+                    + " 分，您填写的 " + score + " 分低于此范围，请填写实际位次");
+        }
+        return new BizException(scope + "一分一段表中 " + score + " 分对应的位次数据不完整，请填写实际位次");
+    }
+
     /**
      * 位次 -> 分数段（返回 scoreValue / score 区间 / 位次区间）。
      */

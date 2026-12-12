@@ -35,6 +35,14 @@ public class ProbabilityService {
 
     ModelConfigService.Settings settings() { return modelConfig.settings(); }
 
+    // 优化预览和确认需要同一事务内的真实版本，以便发现导入或参数变更。
+    ModelConfigService.Settings freshSettings() { return modelConfig.load(); }
+
+    AdmissionCatalog freshCatalog(String province, int year, String category, ModelConfigService.Settings settings) {
+        if (year < 2022 || year > 2035) throw new BizException("高考年份不合法");
+        return loadCatalog(province, year, category, settings.aggregateStrategy());
+    }
+
     AdmissionCatalog catalog(String province, int year, String category, ModelConfigService.Settings settings) {
         if (year < 2022 || year > 2035) throw new BizException("高考年份不合法");
         var key = new CacheKey(province, year, category, settings.aggregateStrategy(), settings.dataVersion());
@@ -85,8 +93,10 @@ public class ProbabilityService {
                 if (!exact || category.equals(row.get("category"))) scores.add(row);
             }
         }
+        var mappings = plans.isEmpty() ? AdmissionMappings.empty() : new AdmissionMappings(
+                dataMapper.verifiedMappings(province, category, year), dataMapper.schoolNames());
         return new AdmissionCatalog(plans, scores, coverage, category, strategy, year, calculator,
-                calculator.controlLineMap(province, category, year - 3, year));
+                calculator.controlLineMap(province, category, year - 3, year), mappings);
     }
 
     public Map<String, Object> evaluate(ProbabilityRequest request) {
@@ -110,8 +120,8 @@ public class ProbabilityService {
         result.put("model", "位次法权重 " + settings.weightRank() + "，线差法权重 " + settings.weightLine());
         result.put("modelVersion", settings.modelVersion());
         result.put("dataVersion", settings.dataVersion());
-        result.put("note", "模型估计仅供参考，报考资格和招生计划需结合当年公布的章程核实");
-        if (catalog.mappedHistory) result.put("historyMappingNote", CategoryMapping.mappingNote(category));
+        result.put("note", "概率仅估计能否达到录取门槛，不能代表个人实际录取率。请核实当年招生计划与报考资格");
+        if (catalog.historyMappingNote != null) result.put("historyMappingNote", catalog.historyMappingNote);
         return result;
     }
 
@@ -142,6 +152,7 @@ public class ProbabilityService {
             missing.put("majorName", request.getMajorName());
             missing.put("available", false);
             missing.put("referenceOnly", catalog.referenceOnly);
+            missing.put("planCoverage", catalog.coverage);
             String reason = !matches.isEmpty() ? "有多个招生项目，请补充批次、专业组、专业代码或项目方向"
                     : catalog.referenceOnly ? "没有匹配的历史录取记录" : "当年已收录的招生计划中未匹配到该项目";
             missing.put("eligibility", "UNKNOWN");

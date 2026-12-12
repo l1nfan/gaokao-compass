@@ -2,6 +2,7 @@ package com.linfan.gaokao.recommend.controller;
 
 import com.linfan.gaokao.common.Result;
 import com.linfan.gaokao.recommend.dto.ItemRequest;
+import com.linfan.gaokao.recommend.dto.PlanOptimization;
 import com.linfan.gaokao.recommend.dto.PlanRequest;
 import com.linfan.gaokao.recommend.dto.SortRequest;
 import com.linfan.gaokao.recommend.service.VolunteerPlanService;
@@ -58,6 +59,18 @@ public class VolunteerPlanController {
     @GetMapping("/{id}")
     public Result<Map<String, Object>> detail(@PathVariable("id") Long id) {
         return Result.ok(volunteerPlanService.detail(id));
+    }
+
+    @GetMapping("/{id}/optimization")
+    public Result<PlanOptimization> previewOptimization(@PathVariable("id") Long id,
+            @RequestParam(value = "refresh", defaultValue = "false") boolean refresh) {
+        return Result.ok(volunteerPlanService.previewOptimization(id, refresh));
+    }
+
+    @PostMapping("/{id}/optimization")
+    public Result<Map<String, Object>> applyOptimization(@PathVariable("id") Long id,
+            @Valid @RequestBody PlanOptimization.Apply request) {
+        return Result.ok(volunteerPlanService.applyOptimization(id, request.fingerprint()));
     }
 
     /**

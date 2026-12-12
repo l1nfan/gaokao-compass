@@ -8,6 +8,7 @@ import com.linfan.gaokao.recommend.dto.PlanRequest;
 import com.linfan.gaokao.recommend.dto.ProbabilityRequest;
 import com.linfan.gaokao.recommend.dto.RecommendRequest;
 import com.linfan.gaokao.recommend.entity.VolunteerItem;
+import com.linfan.gaokao.recommend.mapper.ProbabilityDataMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,7 @@ class AdmissionWorkflowTest {
     @Autowired ProbabilityService probability;
     @Autowired BacktestService backtest;
     @Autowired LineDiffCalculator lines;
+    @Autowired ProbabilityDataMapper dataMapper;
 
     @BeforeEach
     void login() {
@@ -62,6 +64,119 @@ class AdmissionWorkflowTest {
                 .satisfies(row -> assertThat(row).containsEntry("predictedRank", 17500).containsEntry("eligibility", "UNKNOWN"));
         assertThat(items).filteredOn(row -> "中外合作办学".equals(row.get("enrollType"))).singleElement()
                 .satisfies(row -> assertThat(row).containsEntry("predictedRank", 95000));
+    }
+
+    @Test
+    void selectedSubjectsFilterPlansAndClearingThemDoesNotRestoreTheProfile() {
+        var request = new RecommendRequest();
+        request.setSubjectChoice("物理+生物+地理");
+        var filtered = recommendations.recommend(request);
+        assertThat(filtered).containsEntry("excludedBySubjects", 2);
+        assertThat(allItems(filtered)).hasSize(3)
+                .allMatch(row -> "首选物理，再选不限".equals(row.get("subjectRequirement")));
+
+        request.setSubjectChoice("");
+        var cleared = recommendations.recommend(request);
+        assertThat((Map<String, Object>) cleared.get("candidate")).containsEntry("subjectChoice", "");
+        assertThat(allItems(cleared)).hasSize(5)
+                .filteredOn(row -> "首选物理，再选化学".equals(row.get("subjectRequirement")))
+                .hasSize(2).allMatch(row -> "UNKNOWN".equals(row.get("eligibility")));
+    }
+
+    @Test
+    void partialPlansKeepHistoricalResultsSeparateAndAllowHistoricalOnlySearch() {
+        var result = recommendations.recommend(new RecommendRequest());
+        var references = (Map<String, Object>) result.get("historicalReferences");
+        assertThat(references).containsEntry("count", 1).containsEntry("matchedCount", 1);
+        var rows = (List<Map<String, Object>>) references.get("items");
+        assertThat(rows).singleElement().satisfies(row -> assertThat(row)
+                .containsEntry("majorName", "统计学").containsEntry("examYear", 2025)
+                .containsEntry("referenceOnly", true).containsEntry("available", false)
+                .containsEntry("minRank", 32000).doesNotContainKeys("bucket", "probability", "planCount"));
+        var filters = new RecommendRequest();
+        filters.setMajorKeyword("统计学");
+        var onlyHistory = recommendations.recommend(filters);
+        assertThat(onlyHistory).containsEntry("matchedCount", 0).containsEntry("historicalReferences", references);
+        assertThat(allItems(onlyHistory)).isEmpty();
+        var request = single(null);
+        request.setMajorName("统计学");
+        assertThat(probability.evaluate(request)).containsEntry("available", false).doesNotContainKey("probability");
+    }
+
+    @Test
+    void verifiedCorrespondenceIsScopedByYearAndProjectAndNeedsAnActualRecord() {
+        var rows = dataMapper.verifiedMappings("广东", "物理类", 2026);
+        assertThat(rows).hasSize(1);
+        assertThat(dataMapper.verifiedMappings("广东", "历史类", 2026)).isEmpty();
+        assertThat(dataMapper.verifiedMappings("广东", "物理类", 2025)).isEmpty();
+        var mappings = new AdmissionMappings(rows, List.of());
+        var target = Map.<String, Object>of("schoolName", "新大学", "majorName", "网络安全", "batch", "本科批",
+                "majorGroup", "（209）", "enrollType", "普通类");
+        var prev = Map.<String, Object>of("schoolName", "旧大学", "majorName", "信息安全", "batch", "本科一批",
+                "majorGroup", "（205）", "minScore", 530, "minRank", 33400, "examYear", 2024, "category", "物理类");
+        var latest = Map.<String, Object>of("schoolName", "新大学", "majorName", "网络安全", "batch", "本科批",
+                "majorGroup", "（209）", "minScore", 550, "minRank", 32200, "examYear", 2025, "category", "物理类");
+        var partial = new AdmissionCatalog(List.of(target), List.of(prev, latest), "PARTIAL", "物理类",
+                "EASIEST", 2026, lines, Map.of("2024|本科一批", 450, "2026|本科批", 410), mappings);
+        var item = partial.targets().get(0);
+        assertThat(item.model().predictedScore()).isEqualTo(490);
+        assertThat(item.scope()).contains("跨年映射", "2024/2025");
+        assertThat(partial.historicalReferences()).isEmpty();
+        assertThat(item.row().get("mappedSources").toString()).contains("旧大学", "信息安全", "205 组");
+        var wrongProject = new java.util.HashMap<>(prev);
+        wrongProject.put("majorNote", "地方专项");
+        var unavailable = new AdmissionCatalog(List.of(target), List.of(wrongProject, latest), "COMPLETE", "物理类",
+                "EASIEST", 2026, lines, Map.of(), mappings);
+        var pending = unavailable.targets().get(0);
+        assertThat(pending.model()).isNull();
+        assertThat(pending.row()).containsEntry("rankSamples", 1).containsEntry("baseMinRank", 32200);
+        assertThat(unavailable.historicalReferences()).isEmpty();
+        for (String conflict : List.of("historyGroup", "targetGroup")) {
+            var alternate = new java.util.HashMap<>(rows.get(0));
+            alternate.put(conflict, "215");
+            var ambiguous = new AdmissionMappings(List.of(rows.get(0), alternate), List.of());
+            var uncertain = new AdmissionCatalog(List.of(target), List.of(prev, latest), "COMPLETE", "物理类",
+                    "EASIEST", 2026, lines, Map.of(), ambiguous).targets().get(0);
+            assertThat(uncertain.model()).isNull();
+            assertThat(uncertain.row()).containsEntry("rankSamples", 1).doesNotContainKey("mappedSources");
+        }
+    }
+
+    @Test
+    void ambiguousSchoolRenamesAndZeroPlansDoNotGenerateCandidates() {
+        var old = gd(2024, "204", "", "", 31000);
+        var plan = new java.util.HashMap<>(gd(2025, "204", "普通类", "", 0));
+        plan.put("schoolName", "新校名");
+        var alias = Map.<String, Object>of("previousName", old.get("schoolName"), "currentName", "新校名");
+        var unique = new AdmissionMappings(List.of(), List.of(alias));
+        var catalog = new AdmissionCatalog(List.of(plan), List.of(old), "UNKNOWN", "物理类", "EASIEST",
+                2025, lines, Map.of(), unique);
+        assertThat(catalog.targets().get(0).row()).containsEntry("rankSamples", 1);
+        assertThat(catalog.historicalReferences()).isEmpty();
+        var ambiguous = new AdmissionMappings(List.of(), List.of(alias, Map.of("previousName", "新校名")));
+        catalog = new AdmissionCatalog(List.of(plan), List.of(old), "UNKNOWN", "物理类", "EASIEST",
+                2025, lines, Map.of(), ambiguous);
+        assertThat(catalog.targets().get(0).row()).containsEntry("rankSamples", 0);
+        var duplicates = new AdmissionMappings(List.of(), List.of(alias, Map.of("previousName", old.get("schoolName"))));
+        assertThat(duplicates.underPreviousName(AdmissionCatalog.key(plan).program())).isNull();
+        plan.put("planCount", 0);
+        plan.put("schoolName", old.get("schoolName"));
+        catalog = new AdmissionCatalog(List.of(plan), List.of(old), "UNKNOWN", "物理类", "EASIEST",
+                2025, lines, Map.of(), unique);
+        assertThat(catalog.targets()).isEmpty();
+        assertThat(catalog.historicalReferences()).isEmpty();
+    }
+
+    @Test
+    void unverifiedArchiveDoesNotSuggestClosedMajorsWhenSchoolBatchHasPlans() {
+        var plan = gd(2025, "204", "普通类", "", 0);
+        var oldProgram = new java.util.HashMap<>(gd(2024, "203", "", "", 31000));
+        oldProgram.put("majorName", "更名前专业");
+        var otherSchool = new java.util.HashMap<>(oldProgram);
+        otherSchool.put("schoolName", "另一所大学");
+        var mixed = new AdmissionCatalog(List.of(plan), List.of(oldProgram, otherSchool), "UNKNOWN", "物理类",
+                "MEDIAN", 2025, lines, Map.of());
+        assertThat(mixed.historicalReferences()).containsExactly(otherSchool);
     }
 
     @Test
@@ -150,6 +265,26 @@ class AdmissionWorkflowTest {
         item.setExpectedPlan(new PlanContext("广东", 2026, "物理类", 500, 181001, null, "物理+化学+生物"));
         assertThatThrownBy(() -> plans.createItem(id, item)).isInstanceOf(BizException.class);
         assertThat((List<?>) plans.detail(id).get("items")).isEmpty();
+    }
+
+    @Test
+    void filingThresholdsRemainOutsideHistoryAndBacktestLabels() {
+        assertThat(dataMapper.selectYearTargets("广东", List.of("物理类"), 2025))
+                .isNotEmpty()
+                .noneMatch(row -> AdmissionCatalog.value(row, "majorNote").contains("专业投档口径"))
+                .anyMatch(row -> row.get("majorNote") == null);
+        assertThat(dataMapper.selectYearTargets("广东", List.of("物理类"), 2026)).hasSize(2);
+    }
+
+    @Test
+    @Sql(scripts = {"/plan-fixture.sql", "/catalog-fixture.sql", "/direction-fixture.sql"},
+            config = @SqlConfig(encoding = "UTF-8"))
+    void backtestAlignsDirectionOnlyByUniqueSameYearCodesWithoutRewritingNames() {
+        var result = backtest.run("广东", "物理类", 2027, 50);
+        assertThat(result).containsEntry("alignedDirectionRows", 1).containsEntry("sampledTargets", 1)
+                .containsEntry("totalPredictions", 9).containsEntry("sampledSchools", 1L);
+        assertThat(dataMapper.selectYearTargets("广东", List.of("物理类"), 2027))
+                .anyMatch(row -> "数学（创新班）".equals(row.get("majorName")));
     }
 
     @Test

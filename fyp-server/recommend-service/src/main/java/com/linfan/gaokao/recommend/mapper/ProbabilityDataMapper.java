@@ -59,7 +59,7 @@ public interface ProbabilityDataMapper {
      * 某年一分一段整表（回测时在内存中做位次↔分数换算，避免逐条查询）。
      */
     @Select("<script>"
-            + "SELECT score_value AS scoreValue, cumulative_count AS cumulativeCount "
+            + "SELECT score_value AS scoreValue, cumulative_count AS cumulativeCount, segment_count AS segmentCount "
             + "FROM score_ranking "
             + "WHERE province = #{province} AND exam_year = #{examYear} "
             + "  AND category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach> "
@@ -117,20 +117,21 @@ public interface ProbabilityDataMapper {
     int countCategory(@Param("province") String province,
                       @Param("category") String category);
 
-    /**
-     * 某省份/年份是否有指定科类的一分一段数据（用于西藏等无数据省份的友好提示）。
-     */
+    record RankingCoverage(long rowCount, Integer minScore) {}
+
+    /** 仅在换算失败时查询，区分无表、低于收录范围和已有记录缺少有效位次。 */
     @Select("<script>"
-            + "SELECT COUNT(*) FROM score_ranking "
+            + "SELECT COUNT(*) AS rowCount, MIN(CASE WHEN cumulative_count IS NOT NULL THEN score_value END) AS minScore "
+            + "FROM score_ranking "
             + "WHERE province = #{province} AND exam_year = #{examYear} "
             + "  AND category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach>"
             + "</script>")
-    int countRanking(@Param("province") String province,
-                     @Param("examYear") Integer examYear,
-                     @Param("categories") List<String> categories);
+    RankingCoverage selectRankingCoverage(@Param("province") String province,
+                                          @Param("examYear") Integer examYear,
+                                          @Param("categories") List<String> categories);
 
     /**
-     * 某年份全部院校专业录取门槛原始行（推荐用，额外带回院校地区/985/211/备注/选科要求，由 TargetAggregator 聚合）。
+     * 某年份专业录取门槛。投档线可用于查询，不能充当专业录取线或回测标签。
      */
     @Select("<script>"
             + "SELECT school_name AS schoolName, major_name AS majorName, exam_year AS examYear, "
@@ -143,6 +144,7 @@ public interface ProbabilityDataMapper {
             + "  AND category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach> "
             + "  AND exam_year = #{examYear} "
             + "  AND min_rank IS NOT NULL AND min_score IS NOT NULL"
+            + "  AND (major_note IS NULL OR major_note NOT LIKE '%专业投档口径%')"
             + "</script>")
     List<Map<String, Object>> selectYearTargets(@Param("province") String province,
                                                 @Param("categories") List<String> categories,
@@ -171,4 +173,27 @@ public interface ProbabilityDataMapper {
             + "AND category=#{category} AND exam_year=#{examYear}")
     String planCoverage(@Param("province") String province, @Param("category") String category,
                         @Param("examYear") int year);
+
+    @Select("""
+            SELECT history_year AS historyYear, project,
+                   target_school AS targetSchool, target_major AS targetMajor,
+                   target_batch AS targetBatch, target_group AS targetGroup,
+                   history_school AS historySchool, history_major AS historyMajor,
+                   history_batch AS historyBatch, history_group AS historyGroup
+            FROM admission_mapping
+            WHERE province = #{province} AND category = #{category} AND target_year = #{examYear}
+              AND history_year BETWEEN #{examYear} - 3 AND #{examYear} - 1
+              AND verified = 1 AND TRIM(source_note) <> ''
+            """)
+    List<Map<String, Object>> verifiedMappings(@Param("province") String province, @Param("category") String category,
+                                               @Param("examYear") int year);
+
+    @Select("""
+            SELECT school_name AS previousName, new_school_name AS currentName,
+                   province, city, ownership, address, website
+            FROM university
+            WHERE school_name IN (SELECT school_name FROM university WHERE new_school_name IS NOT NULL)
+               OR school_name IN (SELECT new_school_name FROM university WHERE new_school_name IS NOT NULL)
+            """)
+    List<Map<String, Object>> schoolNames();
 }

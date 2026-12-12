@@ -76,6 +76,16 @@ class AiServiceTest {
     }
 
     @Test
+    void intentUsesCandidateSubjectsWithoutAnExactRequirementFilter() {
+        when(client.completeJson(anyString(), anyString())).thenReturn(
+                "{\"subjectChoice\":\"物理+化学+生物\",\"subjectRequirement\":\"首选历史，再选不限\"}",
+                "{\"subjectRequirement\":\"首选物理，再选化学\"}");
+        assertThat(conditions("我选物理、化学和生物")).containsEntry("subjectChoice", "物理+化学+生物")
+                .doesNotContainKey("subjectRequirement");
+        assertThat(conditions("想读化学专业")).doesNotContainKeys("subjectChoice", "subjectRequirement");
+    }
+
+    @Test
     void changingScopeOrOneGradeDropsTheStaleCounterpart() {
         when(client.completeJson(anyString(), anyString())).thenReturn(
                 "{\"score\":500,\"rank\":30000}", "{\"score\":600,\"rank\":10000}", "{\"examYear\":2025}");

@@ -2,10 +2,15 @@ package com.linfan.gaokao.recommend.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.linfan.gaokao.common.BizException;
 import com.linfan.gaokao.common.Constants;
 import com.linfan.gaokao.common.UserContext;
 import com.linfan.gaokao.recommend.dto.ItemRequest;
+import com.linfan.gaokao.recommend.dto.PlanOptimization;
 import com.linfan.gaokao.recommend.dto.PlanRequest;
 import com.linfan.gaokao.recommend.dto.PlanContext;
 import com.linfan.gaokao.recommend.dto.ProbabilityRequest;
@@ -14,6 +19,7 @@ import com.linfan.gaokao.recommend.dto.SortRequest;
 import com.linfan.gaokao.recommend.entity.VolunteerItem;
 import com.linfan.gaokao.recommend.entity.VolunteerPlan;
 import com.linfan.gaokao.recommend.mapper.ParentBindingMapper;
+import com.linfan.gaokao.recommend.mapper.ProfileDataMapper;
 import com.linfan.gaokao.recommend.mapper.VolunteerItemMapper;
 import com.linfan.gaokao.recommend.mapper.VolunteerPlanMapper;
 import org.springframework.stereotype.Service;
@@ -22,10 +28,13 @@ import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,23 +58,27 @@ public class VolunteerPlanService {
     private static final String SHARE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final SecureRandom SHARE_RANDOM = new SecureRandom();
     private static final int SHARE_VALID_DAYS = 30;
+    private static final ObjectWriter SNAPSHOT = new ObjectMapper().findAndRegisterModules()
+            .writer(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
 
     private final VolunteerPlanMapper planMapper;
     private final VolunteerItemMapper itemMapper;
     private final ProbabilityService probabilityService;
     private final RankConverter rankConverter;
     private final ParentBindingMapper parentBindingMapper;
+    private final ProfileDataMapper profileMapper;
     private final PlanPdfService planPdfService;
 
     public VolunteerPlanService(VolunteerPlanMapper planMapper, VolunteerItemMapper itemMapper,
                                 ProbabilityService probabilityService, RankConverter rankConverter,
-                                ParentBindingMapper parentBindingMapper,
+                                ParentBindingMapper parentBindingMapper, ProfileDataMapper profileMapper,
                                 PlanPdfService planPdfService) {
         this.planMapper = planMapper;
         this.itemMapper = itemMapper;
         this.probabilityService = probabilityService;
         this.rankConverter = rankConverter;
         this.parentBindingMapper = parentBindingMapper;
+        this.profileMapper = profileMapper;
         this.planPdfService = planPdfService;
     }
 
@@ -411,10 +424,23 @@ public class VolunteerPlanService {
     @Transactional
     public Map<String, Object> duplicate(Long planId) {
         VolunteerPlan source = lockPlan(planId);
+        VolunteerPlan copy = draftFrom(source, "（副本）");
+        planMapper.insert(copy);
+        for (var sourceItem : listItems(planId)) {
+            var item = itemFrom(sourceItem);
+            item.setPlanId(copy.getId());
+            itemMapper.insert(item);
+        }
+        return detail(copy.getId());
+    }
+
+    private VolunteerPlan draftFrom(VolunteerPlan source, String suffix) {
         VolunteerPlan copy = new VolunteerPlan();
         copy.setUserId(currentUserId());
-        String name = source.getName() + "（副本）";
-        copy.setName(name.length() > 64 ? name.substring(0, 64) : name);
+        String name = source.getName();
+        int end = Math.min(name.length(), 64 - suffix.length());
+        if (end > 0 && Character.isHighSurrogate(name.charAt(end - 1))) end--;
+        copy.setName(name.substring(0, end) + suffix);
         copy.setProvince(source.getProvince());
         copy.setExamYear(source.getExamYear());
         copy.setCategory(source.getCategory());
@@ -427,33 +453,119 @@ public class VolunteerPlanService {
         copy.setDataVersion(source.getDataVersion());
         copy.setEvaluatedAt(source.getEvaluatedAt());
         copy.setModelVersion(source.getModelVersion());
+        return copy;
+    }
+
+    private VolunteerItem itemFrom(VolunteerItem sourceItem) {
+        VolunteerItem item = new VolunteerItem();
+        item.setSortOrder(sourceItem.getSortOrder());
+        item.setSchoolName(sourceItem.getSchoolName());
+        item.setSchoolCode(sourceItem.getSchoolCode());
+        item.setMajorName(sourceItem.getMajorName());
+        item.setMajorGroup(sourceItem.getMajorGroup());
+        item.setBatch(sourceItem.getBatch());
+        item.setSubjectRequirement(sourceItem.getSubjectRequirement());
+        item.setProbability(sourceItem.getProbability());
+        item.setBucket(sourceItem.getBucket());
+        item.setPredictedRank(sourceItem.getPredictedRank());
+        item.setRemark(sourceItem.getRemark());
+        item.setEligibility(sourceItem.getEligibility());
+        item.setEligibilityNote(sourceItem.getEligibilityNote());
+        item.setEvaluationReason(sourceItem.getEvaluationReason());
+        item.setReferenceOnly(sourceItem.getReferenceOnly());
+        item.setHistoryScope(sourceItem.getHistoryScope());
+        item.setMajorCode(sourceItem.getMajorCode());
+        item.setEnrollType(sourceItem.getEnrollType());
+        item.setMajorNote(sourceItem.getMajorNote());
+        return item;
+    }
+
+    @Transactional(readOnly = true)
+    public PlanOptimization previewOptimization(Long planId, boolean refresh) {
+        var source = ownPlan(planId);
+        return optimize(source, draftFrom(source, "（优化）"), refresh);
+    }
+
+    /** 确认时锁定原方案并重新选项，不能直接写入浏览器提交的名单、概率或志愿顺序。 */
+    @Transactional
+    public Map<String, Object> applyOptimization(Long planId, String fingerprint) {
+        var source = lockPlan(planId);
+        var copy = draftFrom(source, "（优化）");
+        var preview = optimize(source, copy, true);
+        if (fingerprint == null || !fingerprint.equals(preview.fingerprint())) {
+            throw new BizException("方案、考生偏好或评估依据已变化，请重新预览");
+        }
+        copy.setDataVersion(preview.dataVersion());
+        copy.setModelVersion(preview.modelVersion());
+        copy.setEvaluatedAt(LocalDateTime.now());
         planMapper.insert(copy);
-        List<VolunteerItem> items = listItems(planId);
-        for (VolunteerItem sourceItem : items) {
-            VolunteerItem item = new VolunteerItem();
+        for (var proposal : preview.proposals()) {
+            var item = proposal.item();
             item.setPlanId(copy.getId());
-            item.setSortOrder(sourceItem.getSortOrder());
-            item.setSchoolName(sourceItem.getSchoolName());
-            item.setSchoolCode(sourceItem.getSchoolCode());
-            item.setMajorName(sourceItem.getMajorName());
-            item.setMajorGroup(sourceItem.getMajorGroup());
-            item.setBatch(sourceItem.getBatch());
-            item.setSubjectRequirement(sourceItem.getSubjectRequirement());
-            item.setProbability(sourceItem.getProbability());
-            item.setBucket(sourceItem.getBucket());
-            item.setPredictedRank(sourceItem.getPredictedRank());
-            item.setRemark(sourceItem.getRemark());
-            item.setEligibility(sourceItem.getEligibility());
-            item.setEligibilityNote(sourceItem.getEligibilityNote());
-            item.setEvaluationReason(sourceItem.getEvaluationReason());
-            item.setReferenceOnly(sourceItem.getReferenceOnly());
-            item.setHistoryScope(sourceItem.getHistoryScope());
-            item.setMajorCode(sourceItem.getMajorCode());
-            item.setEnrollType(sourceItem.getEnrollType());
-            item.setMajorNote(sourceItem.getMajorNote());
             itemMapper.insert(item);
         }
         return detail(copy.getId());
+    }
+
+    private PlanOptimization optimize(VolunteerPlan source, VolunteerPlan draft, boolean refresh) {
+        verifyContext(source, null);
+        var original = listItems(source.getId());
+        var settings = refresh ? probabilityService.freshSettings() : probabilityService.settings();
+        String blocked = null;
+        AdmissionCatalog catalog = null;
+        if (original.isEmpty()) blocked = "请先添加志愿，系统会根据已有批次和专业寻找可补充的项目。";
+        else if (!completeScope(draft)) blocked = "请先补全考试省份、年份和科类。";
+        else {
+            try {
+                normalizeScoreRank(draft);
+                if (draft.getRankNo() == null) blocked = "请先填写有效位次或有一分一段数据的成绩。";
+                else {
+                    catalog = refresh
+                            ? probabilityService.freshCatalog(draft.getProvince(), draft.getExamYear(), draft.getCategory(), settings)
+                            : probabilityService.catalog(draft.getProvince(), draft.getExamYear(), draft.getCategory(), settings);
+                    if (catalog.referenceOnly || catalog.targets().isEmpty()) blocked = "没有可用的当年招生计划，暂不自动优化。";
+                }
+            } catch (BizException unavailable) {
+                blocked = unavailable.getMessage();
+            }
+        }
+        if (blocked != null) {
+            var current = gradient(original);
+            return new PlanOptimization(source.getId(), source.getName(), settings.modelVersion(), settings.dataVersion(),
+                    settings.thresholdWen(), settings.thresholdBao(),
+                    catalog == null ? null : catalog.coverage, current, current, List.of(), List.of(blocked), false, null);
+        }
+        var profile = profileMapper.selectByUserId(source.getStudentUserId() == null ? source.getUserId() : source.getStudentUserId());
+        if (profile == null) profile = Map.of();
+        var grade = new RankConverter.ScoreRank(draft.getScore(), draft.getRankNo());
+        var evaluated = original.stream().map(this::itemFrom).toList();
+        var scope = catalog;
+        for (var item : evaluated) evaluate(draft, item, grade, scope, settings, null);
+        var before = gradient(evaluated);
+        var notes = new ArrayList<String>();
+        var proposals = new PlanOptimizer(evaluated, notes).propose(draft, profile, scope, settings,
+                item -> evaluate(draft, item, grade, scope, settings, null));
+        boolean changed = proposals.stream().anyMatch(p -> !Objects.equals(p.previousOrder(), p.item().getSortOrder()));
+        var after = proposals.isEmpty() ? before : gradient(proposals.stream().map(PlanOptimization.Proposal::item).toList());
+        if (!changed && notes.isEmpty()) notes.add("梯度、院校分布和顺序已满足当前规则，无需生成新草稿。");
+        if (!Objects.equals(draft.getScore(), source.getScore()) || !Objects.equals(draft.getRankNo(), source.getRankNo())) {
+            notes.add("依据一分一段表，本次评估使用 " + draft.getScore() + " 分、位次 " + draft.getRankNo() + "，原方案成绩不变。");
+        }
+        if (!"COMPLETE".equals(scope.coverage)) notes.add("当年招生计划未确认完整，可能还有其他选择。");
+        String fingerprint = changed ? fingerprint(source, original, profile, settings.modelVersion(),
+                settings.dataVersion(), grade, scope.coverage, proposals, notes) : null;
+        return new PlanOptimization(source.getId(), source.getName(), settings.modelVersion(), settings.dataVersion(),
+                settings.thresholdWen(), settings.thresholdBao(),
+                scope.coverage, before, after, proposals, notes, changed, fingerprint);
+    }
+
+    private String fingerprint(Object... values) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(SNAPSHOT.writeValueAsBytes(values));
+            return HexFormat.of().formatHex(digest);
+        } catch (JsonProcessingException | NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("生成方案预览指纹失败", ex);
+        }
     }
 
     private Map<String, Object> shareMap(VolunteerPlan plan) {
@@ -730,6 +842,11 @@ public class VolunteerPlanService {
             if ("均衡".equals(riskLevel)) riskLevel = "院校集中";
         }
         long unchecked = items.stream().filter(item -> !"MATCH".equals(item.getEligibility())).count();
+        long historical = items.stream().filter(item -> Boolean.TRUE.equals(item.getReferenceOnly())).count();
+        gradient.put("historical", historical);
+        if (historical > 0) {
+            tips.add(historical + " 项仅有历史记录，涉及这些志愿的概率和分档仅模拟历史门槛，请核实当年是否招生");
+        }
         if (unchecked > 0) {
             tips.add("有 " + unchecked + " 项资格或当年计划仍需核验");
             if ("均衡".equals(riskLevel)) riskLevel = "资格待核验";

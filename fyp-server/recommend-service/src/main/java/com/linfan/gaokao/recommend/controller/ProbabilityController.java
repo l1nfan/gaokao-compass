@@ -71,7 +71,7 @@ public class ProbabilityController {
     }
 
     /**
-     * 概率模型回测：用目标年之前三年数据预测目标年模拟达线结果，输出准确率/精确率/召回率/AUC 等指标。
+     * 概率模型回测。comparison 在同一批有效模拟位次上比较各模型，顶层 metrics 保留原有各方法可用样本口径。
      *
      * 示例：/api/recommend/evaluate/backtest?province=广东&category=物理类&targetYear=2025&sampleSize=300
      */

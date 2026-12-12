@@ -1,7 +1,6 @@
 package com.linfan.gaokao.recommend.service;
 
 import com.linfan.gaokao.common.BizException;
-import com.linfan.gaokao.common.CategoryMapping;
 import com.linfan.gaokao.common.UserContext;
 import com.linfan.gaokao.recommend.dto.RecommendRequest;
 import com.linfan.gaokao.recommend.mapper.ParentBindingMapper;
@@ -12,12 +11,14 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 
 
-/** 优先匹配目标年招生计划；仅在尚无当年计划时显示带标记的历史参考。 */
+/** 当年计划和历史参考分别筛选，参考项不占在招推荐的数量。 */
 @Service
 public class RecommendationService {
     private final ProfileDataMapper profileMapper;
@@ -34,6 +35,15 @@ public class RecommendationService {
     }
 
     public Map<String, Object> recommend(RecommendRequest request) {
+        return run(request, null);
+    }
+
+    public Map<String, Object> simulate(RecommendRequest request, int step) {
+        if (step != 1 && step != 5 && step != 10) throw new BizException("模拟步长仅支持 1、5 或 10 分");
+        return run(request, step);
+    }
+
+    private Map<String, Object> run(RecommendRequest request, Integer simulationStep) {
         if (request == null) throw new BizException("请填写推荐条件");
         Long userId = UserContext.getUserId();
         if (Constants.ROLE_PARENT.equals(UserContext.getRole())) {
@@ -75,15 +85,16 @@ public class RecommendationService {
         Integer candidateRank = resolved.rank();
         Integer candidateScore = resolved.score();
         if (candidateRank == null) {
-            throw new BizException("未找到该分数在 " + examYear + " 年的一分一段数据"
-                    + "（西藏等少数省份暂未提供一分一段表，暂无法推荐）");
+            throw rankConverter.missingRank(province, examYear, category, candidateScore);
         }
 
         var settings = probability.settings();
         var catalog = probability.catalog(province, examYear, category, settings);
         boolean sameScope = province.equals(profile.get("province")) && category.equals(profile.get("category"))
                 && examYear.equals(toInt(profile.get("examYear")));
-        String choice = firstText(request.getSubjectChoice(), sameScope ? profile.get("subjectChoice") : null);
+        // 省略选科时沿用同范围档案，显式清空时按未填写核验。
+        String choice = request.getSubjectChoice() == null && sameScope
+                ? str(profile.get("subjectChoice")) : request.getSubjectChoice();
         boolean preferences = !Boolean.FALSE.equals(request.getUsePreferences());
         List<String> preferredProvinces = preferences && !StringUtils.hasText(request.getSchoolProvince())
                 ? splitPreference(profile.get("preferredProvinces")) : List.of();
@@ -95,8 +106,9 @@ public class RecommendationService {
         if (maxTuition == null && preferences) maxTuition = toInt(profile.get("maxTuition"));
         if (maxTuition != null && maxTuition < 0) throw new BizException("学费上限不能为负数");
         List<Map<String, Object>> scored = new ArrayList<>();
+        // 同名甚至同组的不同培养方向必须关联各自的模型，不能按院校专业名称合并。
+        var models = new IdentityHashMap<Map<String, Object>, CutoffModel>();
         List<Map<String, Object>> pending = new ArrayList<>();
-        List<String> mismatches = new ArrayList<>();
         int ineligible = 0;
         for (var target : catalog.targets()) {
             var row = target.row();
@@ -105,35 +117,40 @@ public class RecommendationService {
                     && !target.text("city").isEmpty()) continue;
             Integer tuition = toInt(row.get("tuition"));
             if (maxTuition != null && tuition != null && tuition > maxTuition) continue;
-            if (StringUtils.hasText(request.getSubjectRequirement())
-                    && !target.text("subjectRequirement").equals(request.getSubjectRequirement().trim())) {
-                if (mismatches.size() < 3) {
-                    mismatches.add(target.text("schoolName") + " " + target.text("majorName") + " "
-                            + target.text("subjectRequirement"));
-                }
-                continue;
-            }
             var eligibility = target.eligibility(category, choice, maxTuition);
             if ("MISMATCH".equals(eligibility.status())) {
                 ineligible++;
                 continue;
             }
             var item = probability.assess(target, eligibility, resolved, catalog, settings, false);
-            if (Boolean.TRUE.equals(item.get("available"))) scored.add(item);
-            else pending.add(item);
+            if (Boolean.TRUE.equals(item.get("available"))) {
+                scored.add(item);
+                models.put(item, target.model());
+            } else pending.add(item);
         }
-        if (scored.isEmpty() && pending.isEmpty()) {
+        int limit = request.getLimitPerLayer() == null || request.getLimitPerLayer() <= 0
+                ? settings.defaultLimit() : Math.min(request.getLimitPerLayer(), 30);
+        var references = historicalReferences(catalog, request, preferredProvinces, preferredMajors, candidateRank, limit);
+        if (scored.isEmpty() && pending.isEmpty() && references.isEmpty()) {
             String hint = ineligible > 0 ? "所选科目与招生要求不一致，请核对选科组合"
-                    : !mismatches.isEmpty() ? "选科要求不一致，已收录的要求为" + String.join("、", mismatches)
                     : "请核对专业、批次和地区，或尝试关闭档案偏好筛选";
             throw new BizException("没有符合条件的推荐结果。" + hint);
         }
 
-        int limit = request.getLimitPerLayer() == null || request.getLimitPerLayer() <= 0
-                ? settings.defaultLimit() : Math.min(request.getLimitPerLayer(), 30);
         List<Map<String, Object>> chong = sortAndLimit(scored, "冲", limit);
         List<Map<String, Object>> wen = sortAndLimit(scored, "稳", limit);
         List<Map<String, Object>> bao = sortAndLimit(scored, "保", limit);
+
+        var visible = new ArrayList<Map<String, Object>>(wen);
+        visible.addAll(chong);
+        visible.addAll(bao);
+        if (simulationStep != null) {
+            return ScoreSimulation.compare(province, examYear, category, resolved, simulationStep,
+                    rankConverter, settings, catalog, models, visible, pending.size());
+        }
+        for (var item : visible) {
+            item.put("evidence", models.get(item).evidence(item.get("pLine") != null, settings));
+        }
 
         Map<String, Object> layers = new LinkedHashMap<>();
         layers.put("chong", layer("冲", chong));
@@ -164,6 +181,7 @@ public class RecommendationService {
         result.put("matchedCount", scored.size() + pending.size());
         result.put("limitPerLayer", limit);
         result.put("layers", layers);
+        if (!references.isEmpty()) result.put("historicalReferences", references);
         result.put("filters", filtersEcho(request));
         Map<String, Object> appliedPreferences = new LinkedHashMap<>();
         if (preferredProvinces != null && !preferredProvinces.isEmpty()) {
@@ -178,12 +196,43 @@ public class RecommendationService {
             result.put("preferencesApplied", appliedPreferences);
             if (preferences) result.put("preferenceNote", profile.get("preferenceNote"));
         }
-        if (catalog.mappedHistory) {
-            result.put("historyMappingNote", CategoryMapping.mappingNote(category));
-        }
+        if (catalog.historyMappingNote != null) result.put("historyMappingNote", catalog.historyMappingNote);
         result.put("note", catalog.referenceOnly ? "暂无当年招生计划，仅展示历史参考，不能据此判断当年是否招生"
-                : "仅展示已收录的当年计划，已知选科冲突项已排除，请另核对资格及招生章程");
+                : "各档只包含已收录的当年计划，已知选科冲突项已排除，请另核对资格及招生章程");
         return result;
+    }
+
+    /** 只保留位次最接近的少量历史项目。无当年计划，不能核验学费、选科或报考资格。 */
+    private Map<String, Object> historicalReferences(AdmissionCatalog catalog, RecommendRequest request,
+                                                      List<String> provinces, List<String> majors, int rank, int limit) {
+        if (catalog.historicalReferences().isEmpty()) return Map.of();
+        Comparator<Map<String, Object>> order = Comparator
+                .comparingInt((Map<String, Object> row) -> Math.abs(rank - toInt(row.get("minRank"))))
+                .thenComparingInt(row -> -toInt(row.get("examYear")))
+                .thenComparing(row -> AdmissionCatalog.value(row, "schoolName"))
+                .thenComparing(row -> AdmissionCatalog.value(row, "majorName"))
+                .thenComparing(row -> AdmissionCatalog.value(row, "batch"))
+                .thenComparing(row -> AdmissionCatalog.value(row, "majorGroup"));
+        var nearest = new PriorityQueue<>(limit, order.reversed());
+        int count = 0;
+        for (var row : catalog.historicalReferences()) {
+            if (!matchesFilters(row, request, provinces, majors)) continue;
+            count++;
+            if (nearest.size() == limit && order.compare(row, nearest.peek()) >= 0) continue;
+            if (nearest.size() == limit) nearest.poll();
+            nearest.offer(row);
+        }
+        if (nearest.isEmpty()) return Map.of();
+        var items = new ArrayList<Map<String, Object>>(nearest.size());
+        for (var row : nearest.stream().sorted(order).toList()) {
+            var item = new LinkedHashMap<>(row);
+            item.put("referenceOnly", true);
+            item.put("available", false);
+            items.add(item);
+        }
+        var layer = layer("历史参考", items);
+        layer.put("matchedCount", count);
+        return layer;
     }
 
     private List<Map<String, Object>> sortAndLimit(List<Map<String, Object>> scored, String bucket, int limit) {
@@ -223,7 +272,6 @@ public class RecommendationService {
         filters.put("schoolProvince", request.getSchoolProvince());
         filters.put("batch", request.getBatch());
         filters.put("enrollType", request.getEnrollType());
-        filters.put("subjectRequirement", request.getSubjectRequirement());
         filters.put("is985", request.getIs985());
         filters.put("is211", request.getIs211());
         filters.put("excludeSpecial", request.getExcludeSpecial());

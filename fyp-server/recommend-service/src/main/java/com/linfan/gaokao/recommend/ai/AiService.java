@@ -42,7 +42,7 @@ public class AiService {
             你是高考志愿辅助系统的条件解析器。只做一件事：把用户自然语言转换成系统筛选条件。
             你必须只输出一个 JSON 对象，不要输出 Markdown、解释或多余文字。
             字段：province, category, examYear, score, rank, majorKeyword, schoolKeyword,
-            schoolProvince, batch, subjectRequirement, is985, is211, excludeSpecial,
+            schoolProvince, batch, subjectChoice, is985, is211, excludeSpecial,
             limitPerLayer, recognized, unsupported, reply。
             规则：
             1. 未提及的字段输出 null，特别是 score 和 rank，不要照抄表单中的旧分数或位次。
@@ -52,6 +52,7 @@ public class AiService {
             5. 批次只输出“本科批”或“专科批”或 null；科类只输出“物理类/历史类/理科/文科/综合”或 null。
             6. 用户提到城市、学费、就业等系统无法筛选的条件，写入 unsupported。
             7. recognized 是给用户看的已识别条件数组，每条不超过 30 字；reply 是一句简短确认。
+            8. subjectChoice 只填写用户明确说明的本人选科，用 + 连接，如物理+化学+地理。不要从意向专业推断。
             """;
 
     private static final String EXPLAIN_SYSTEM = """
@@ -155,9 +156,9 @@ public class AiService {
                 schoolProvince = normalizeProvince(schoolProvinceRaw, current.getSchoolProvince());
             }
             String batch = normalizeBatch(firstText(json, "batch"), current.getBatch());
-            String subjectRequirement = firstText(json, "subjectRequirement");
-            if (!StringUtils.hasText(subjectRequirement)) {
-                subjectRequirement = current.getSubjectRequirement();
+            String subjects = firstText(json, "subjectChoice");
+            if (subjects != null && !subjects.matches("(物理|历史|化学|生物|政治|地理|技术)([+](物理|历史|化学|生物|政治|地理|技术)){0,2}")) {
+                subjects = null;
             }
             Integer is985 = normalizeBinary(intValue(json, "is985"), current.getIs985());
             Integer is211 = normalizeBinary(intValue(json, "is211"), current.getIs211());
@@ -178,7 +179,7 @@ public class AiService {
             conditions.put("schoolKeyword", schoolKeyword == null ? "" : schoolKeyword);
             conditions.put("schoolProvince", schoolProvince == null ? "" : schoolProvince);
             conditions.put("batch", batch == null ? "" : batch);
-            conditions.put("subjectRequirement", subjectRequirement == null ? "" : subjectRequirement);
+            if (subjects != null) conditions.put("subjectChoice", subjects);
             conditions.put("is985", is985);
             conditions.put("is211", is211);
             conditions.put("excludeSpecial", excludeSpecial);
@@ -271,7 +272,7 @@ public class AiService {
         map.put("schoolKeyword", current.getSchoolKeyword());
         map.put("schoolProvince", current.getSchoolProvince());
         map.put("batch", current.getBatch());
-        map.put("subjectRequirement", current.getSubjectRequirement());
+        map.put("subjectChoice", current.getSubjectChoice());
         map.put("is985", current.getIs985());
         map.put("is211", current.getIs211());
         map.put("excludeSpecial", current.getExcludeSpecial());
@@ -292,6 +293,7 @@ public class AiService {
         context.put("filters", recommendation.get("filters"));
         context.put("candidatePool", recommendation.get("candidatePool"));
         context.put("referenceOnly", recommendation.get("referenceOnly"));
+        context.put("planCoverage", recommendation.get("planCoverage"));
         context.put("pendingCount", recommendation.get("pendingCount"));
         context.put("matchedCount", recommendation.get("matchedCount"));
         context.put("limitPerLayer", recommendation.get("limitPerLayer"));
@@ -319,6 +321,7 @@ public class AiService {
                             compact.put("enrollType", item.get("enrollType"));
                             compact.put("eligibility", item.get("eligibility"));
                             compact.put("reason", item.get("reason"));
+                            compact.put("historyScope", item.get("historyScope"));
                             compact.put("schoolName", item.get("schoolName"));
                             compact.put("majorName", item.get("majorName"));
                             compact.put("batch", item.get("batch"));
@@ -401,6 +404,9 @@ public class AiService {
         }
         if (conditions.get("rank") != null) {
             list.add("位次 " + conditions.get("rank"));
+        }
+        if (conditions.get("subjectChoice") != null) {
+            list.add("选科 " + conditions.get("subjectChoice"));
         }
         if (StringUtils.hasText(String.valueOf(conditions.get("majorKeyword")))) {
             list.add("专业：" + conditions.get("majorKeyword"));

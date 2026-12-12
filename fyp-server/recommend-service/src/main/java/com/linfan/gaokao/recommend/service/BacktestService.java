@@ -1,12 +1,14 @@
 package com.linfan.gaokao.recommend.service;
 
 import com.linfan.gaokao.common.BizException;
+import com.linfan.gaokao.common.ScoreLimits;
 import com.linfan.gaokao.recommend.mapper.ProbabilityDataMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,48 @@ public class BacktestService {
     private final ProbabilityDataMapper dataMapper;
     private final RankConverter rankConverter;
     private final ProbabilityService probability;
+
+    /** 代码只在本次回测目标年的同省同科类内使用，不能把它用作跨年标识。 */
+    private record Code(String school, String schoolCode, String batch, String group, String majorCode) {
+        static Code of(Map<String, Object> row) {
+            String schoolCode = AdmissionCatalog.value(row, "schoolCode");
+            String group = AdmissionCatalog.groupNumber(AdmissionCatalog.value(row, "majorGroup"));
+            String majorCode = AdmissionCatalog.value(row, "majorCode");
+            if (schoolCode.isEmpty() || group.isEmpty() || majorCode.isEmpty()) return null;
+            return new Code(AdmissionCatalog.value(row, "schoolName"), schoolCode, AdmissionCatalog.value(row, "batch"),
+                    group, majorCode);
+        }
+    }
+
+    /** 某些录取公告把招生计划备注中的方向并入专业名。仅对完整吻合的唯一代码做对齐。 */
+    private static Map<Code, AdmissionCatalog.Target> uniquePlans(AdmissionCatalog catalog,
+                                                                  List<Map<String, Object>> actualRows) {
+        Map<Code, AdmissionCatalog.Target> plans = new HashMap<>();
+        if (!catalog.referenceOnly) {
+            for (var target : catalog.targets()) {
+                Code key = Code.of(target.row());
+                if (key != null) {
+                    if (plans.containsKey(key)) plans.put(key, null);
+                    else plans.put(key, target);
+                }
+            }
+            var seen = new HashSet<Code>();
+            for (var row : actualRows) {
+                var key = Code.of(row);
+                if (key != null && !seen.add(key)) plans.remove(key);
+            }
+        }
+        return plans;
+    }
+
+    private static boolean sameDirection(AdmissionCatalog.Target plan, AdmissionCatalog.Group actual) {
+        if (plan == null || plan.group().equals(actual)
+                || !plan.group().program().project().equals(actual.program().project())) return false;
+        String clause = plan.text("majorNote").split("[;；]", 2)[0].trim();
+        if (!(clause.startsWith("（") && clause.endsWith("）")
+                || clause.startsWith("(") && clause.endsWith(")"))) return false;
+        return actual.program().course().major().equals(plan.text("majorName") + clause);
+    }
 
     public BacktestService(ProbabilityDataMapper dataMapper, RankConverter rankConverter,
                            ProbabilityService probability) {
@@ -61,10 +105,24 @@ public class BacktestService {
                 current.thresholdWen(), current.defaultLimit(), current.cacheTtlMs(), aggregateStrategy, current.dataVersion());
         var catalog = probability.catalog(province, targetYear, category, settings);
         // 实际门槛仅用作标签。与线上一致，只对已匹配的同批次、同项目、同组目标进行评估。
+        var actualRows = dataMapper.selectYearTargets(province, List.of(category), targetYear);
+        var plansByCode = uniquePlans(catalog, actualRows);
+        int aligned = 0;
+        int invalidActualRows = 0;
         Map<AdmissionCatalog.Group, Integer> actual = new HashMap<>();
-        for (var row : dataMapper.selectYearTargets(province, List.of(category), targetYear)) {
-            int cutoff = AdmissionCatalog.number(row, "minRank");
-            if (cutoff > 0) actual.merge(AdmissionCatalog.key(row), cutoff, Math::max);
+        for (var row : actualRows) {
+            Integer cutoff = AdmissionCatalog.number(row, "minRank");
+            if (cutoff == null || cutoff < 1) {
+                invalidActualRows++;
+                continue;
+            }
+            var group = AdmissionCatalog.key(row);
+            var plan = plansByCode.get(Code.of(row));
+            if (sameDirection(plan, group)) {
+                group = plan.group();
+                aligned++;
+            }
+            actual.merge(group, cutoff, Math::max);
         }
         Map<AdmissionCatalog.Group, AdmissionCatalog.Target> unique = new LinkedHashMap<>();
         for (var target : catalog.targets()) {
@@ -86,50 +144,53 @@ public class BacktestService {
             sampled.add(candidates.get((int) ((i + 0.5) * candidates.size() / count)));
         }
 
-        // 目标年份一分一段（位次 -> 分数换算）
-        List<Map<String, Object>> rankingRows = dataMapper.selectRankingRows(
-                province, List.of(category), targetYear);
-        int[] scoreValues = new int[rankingRows.size()];
-        long[] cumulative = new long[rankingRows.size()];
-        for (int i = 0; i < rankingRows.size(); i++) {
-            scoreValues[i] = rankConverter.toInt(rankingRows.get(i).get("scoreValue")) == null
-                    ? 0 : rankConverter.toInt(rankingRows.get(i).get("scoreValue"));
-            Long c = toLong(rankingRows.get(i).get("cumulativeCount"));
-            cumulative[i] = c == null ? 0 : c;
-        }
-
-        List<Double> pRankList = new ArrayList<>();
-        List<Double> pLineList = new ArrayList<>();
-        List<Boolean> pLineLabels = new ArrayList<>();
-        List<Double> pCombinedList = new ArrayList<>();
-        List<Boolean> labels = new ArrayList<>();
-        List<Boolean> baselinePreds = new ArrayList<>();
+        var rankingRows = dataMapper.selectRankingRows(province, List.of(category), targetYear);
+        var segments = segments(rankingRows, province);
+        int maxRank = segments.stream().mapToInt(Segment::end).max().orElse(0);
+        // 线上模型允许用历史控制线回退；对照实验需要目标年控制线，否则不能视为真实的线差估计。
+        var calculator = new LineDiffCalculator(dataMapper);
+        var lines = calculator.controlLineMap(province, category, targetYear, targetYear);
+        var all = new ArrayList<BacktestMetrics.Sample>();
+        var common = new ArrayList<BacktestMetrics.Sample>();
+        var comparisonSchools = new HashSet<String>();
+        int outOfRange = 0, invalidRank = 0, invalidCutoff = 0, missingRanking = 0, missingLine = 0;
+        int coveredTargets = 0, olderBaselineTargets = 0;
         double cutoffApeSum = 0;
-        int cutoffApeN = 0;
-
         var sampleFingerprint = new StringBuilder(province).append('|').append(category)
                 .append('|').append(targetYear).append('|').append(java.util.Arrays.toString(RATIOS));
+        var comparisonFingerprint = new StringBuilder(sampleFingerprint);
         for (var target : sampled) {
             var model = target.model();
-            long actualRank = actual.get(target.group());
+            int actualRank = actual.get(target.group());
             int anchor = target.baselineRank();
+            var line = calculator.find(lines, targetYear, target.group().program().batch());
+            boolean validLine = line != null && line > 0 && line <= ScoreLimits.maxScoreFor(province);
+            int previousSize = common.size();
             sampleFingerprint.append(target.group()).append('|').append(anchor).append('|').append(actualRank).append('\n');
             for (double ratio : RATIOS) {
-                long candidateRank = Math.max(1, Math.round(anchor * ratio));
-                boolean label = candidateRank <= actualRank;
-                Integer score = scoreForRank(scoreValues, cumulative, candidateRank);
-                var p = model.predict(candidateRank, score, settings);
-                pRankList.add(p.rank());
-                pCombinedList.add(p.combined());
-                if (p.line() != null) {
-                    pLineList.add(p.line());
-                    pLineLabels.add(label);
+                long candidateRank = Math.round(anchor * ratio);
+                Integer score = scoreForRank(segments, candidateRank);
+                var prediction = model.predict(candidateRank, score, settings);
+                var sample = new BacktestMetrics.Sample(prediction, candidateRank <= actualRank, candidateRank <= anchor);
+                all.add(sample);
+                // 互斥计数。分段缺失或冲突时不使用下一分数段代替，线差缺失也不混入纯位次回退。
+                if (maxRank == 0) missingRanking++;
+                else if (actualRank > maxRank) invalidCutoff++;
+                else if (candidateRank > maxRank) outOfRange++;
+                else if (score == null) invalidRank++;
+                else if (!validLine || prediction.line() == null) missingLine++;
+                else {
+                    common.add(sample);
+                    comparisonFingerprint.append(target.group()).append('|').append(anchor).append('|')
+                            .append(actualRank).append('|').append(candidateRank).append('|').append(score).append('\n');
                 }
-                labels.add(label);
-                baselinePreds.add(candidateRank <= anchor);
+            }
+            if (common.size() > previousSize) {
+                coveredTargets++;
+                comparisonSchools.add(target.text("schoolName"));
+                if (model.year() != toYear) olderBaselineTargets++;
             }
             cutoffApeSum += Math.abs(model.rank() - actualRank) / (double) actualRank;
-            cutoffApeN++;
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -139,217 +200,86 @@ public class BacktestService {
         result.put("historyYears", fromYear + "~" + toYear);
         result.put("totalTargetsWithHistory", candidates.size());
         result.put("sampledTargets", sampled.size());
+        result.put("sampledSchools", sampled.stream().map(t -> t.text("schoolName")).distinct().count());
+        result.put("alignedDirectionRows", aligned);
+        result.put("invalidActualRows", invalidActualRows);
+        result.put("planCoverage", catalog.coverage);
         result.put("candidatesPerTarget", RATIOS.length);
-        result.put("totalPredictions", labels.size());
-        result.put("cutoffMape", cutoffApeN == 0 ? null : Math.round(cutoffApeSum / cutoffApeN * 10000) / 10000.0);
+        result.put("totalPredictions", all.size());
+        result.put("cutoffMape", BacktestMetrics.ratio(cutoffApeSum, sampled.size()));
         result.put("aggregationStrategy", aggregateStrategy);
         result.put("modelVersion", settings.modelVersion());
         result.put("dataVersion", settings.dataVersion());
-        result.put("sampleId", org.springframework.util.DigestUtils.md5DigestAsHex(
-                sampleFingerprint.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        result.put("sampleId", fingerprint(sampleFingerprint));
         result.put("sampleAnchor", "MEDIAN");
         result.put("referenceOnly", catalog.referenceOnly);
+        result.put("metrics", BacktestMetrics.evaluate(all, settings, false));
+        result.put("metricsScope", "原始模拟口径。位次法、综合模型和基线包含全部模拟，线差法仅含可计算项。对照请使用 comparison。");
 
-        // 指标
-        Map<String, Object> metrics = new LinkedHashMap<>();
-        metrics.put("rank", evaluate(pRankList, labels, settings));
-        metrics.put("lineDiff", evaluate(pLineList, pLineLabels, settings));
-        metrics.put("combined", evaluate(pCombinedList, labels, settings));
-        metrics.put("baselineLastYear", evaluateBoolean(baselinePreds, labels));
-        result.put("metrics", metrics);
+        var warnings = new ArrayList<String>();
+        long positives = common.stream().filter(BacktestMetrics.Sample::label).count();
+        if (common.isEmpty()) {
+            warnings.add("没有共同有效样本，请核对目标年一分一段、控制线和历史线差，或切换回测范围。");
+        } else {
+            if (coveredTargets < BacktestMetrics.SMALL_SAMPLE || comparisonSchools.size() < 2) {
+                warnings.add("共同样本不足 30 个目标或仅覆盖 1 所院校，指标可能波动较大。");
+            }
+            if (positives == 0 || positives == common.size()) {
+                warnings.add("样本只含一种达线结果，无法计算 AUC。");
+            }
+        }
+        if (catalog.referenceOnly) warnings.add("目标年缺少招生计划，使用历史项目作参考。");
+        else if (!"COMPLETE".equals(catalog.coverage)) warnings.add("目标年招生计划覆盖有限或尚未核验。");
+        if (catalog.historyMappingNote != null) warnings.add(catalog.historyMappingNote);
+
+        Map<String, Object> comparison = new LinkedHashMap<>();
+        comparison.put("size", common.size());
+        comparison.put("coverage", BacktestMetrics.ratio(common.size(), all.size()));
+        comparison.put("targets", coveredTargets);
+        comparison.put("schools", comparisonSchools.size());
+        comparison.put("positives", positives);
+        comparison.put("olderBaselineTargets", olderBaselineTargets);
+        comparison.put("maxRank", maxRank == 0 ? null : maxRank);
+        comparison.put("excluded", Map.of("missingRanking", missingRanking, "invalidCutoff", invalidCutoff,
+                "outOfRange", outOfRange, "invalidRank", invalidRank, "missingLine", missingLine));
+        comparison.put("sampleId", common.isEmpty() ? null : fingerprint(comparisonFingerprint));
+        comparison.put("warnings", warnings);
+        comparison.put("metrics", BacktestMetrics.evaluate(common, settings, true));
+        result.put("comparison", comparison);
         result.put("config", config(settings));
-        result.put("note", "各策略使用同一组虚拟位次，以最近可比年份组内中位数为基准。仅验证是否达到目标年组内最低门槛，不能解释为真实个人录取率。");
+        result.put("note", "各策略使用同一组虚拟位次，以最近可比年份组内中位数为基准。仅验证是否达到目标年组内最低门槛，不能解释为真实个人录取率。"
+                + ("COMPLETE".equals(catalog.coverage) ? "" : "目标年计划覆盖有限或尚未核验，样本结果不代表全省。"));
         return result;
     }
 
-    /**
-     * 某年份各方法在阈值 0.5 下的分类指标。
-     */
-    private Map<String, Object> evaluate(List<Double> probabilities, List<Boolean> labels, ModelConfigService.Settings settings) {
-        int n = probabilities.size();
-        Map<String, Object> metrics = new LinkedHashMap<>();
-        if (n == 0) {
-            metrics.put("size", 0);
-            return metrics;
-        }
-        int tp = 0, fp = 0, tn = 0, fn = 0;
-        double brier = 0;
-        for (int i = 0; i < n; i++) {
-            double p = probabilities.get(i);
-            boolean pred = p >= 0.5;
-            boolean label = Boolean.TRUE.equals(labels.get(i));
-            if (pred && label) {
-                tp++;
-            } else if (pred) {
-                fp++;
-            } else if (label) {
-                fn++;
-            } else {
-                tn++;
-            }
-            brier += Math.pow(p - (label ? 1 : 0), 2);
-        }
-        double accuracy = (double) (tp + tn) / n;
-        double precision = tp + fp == 0 ? 0 : (double) tp / (tp + fp);
-        double recall = tp + fn == 0 ? 0 : (double) tp / (tp + fn);
-        double f1 = precision + recall == 0 ? 0 : 2 * precision * recall / (precision + recall);
-        metrics.put("size", n);
-        metrics.put("tp", tp);
-        metrics.put("fp", fp);
-        metrics.put("tn", tn);
-        metrics.put("fn", fn);
-        metrics.put("accuracy", round4(accuracy));
-        metrics.put("precision", round4(precision));
-        metrics.put("recall", round4(recall));
-        metrics.put("f1", round4(f1));
-        metrics.put("auc", round4(auc(probabilities, labels)));
-        metrics.put("brier", round4(brier / n));
-        metrics.put("calibration", calibration(probabilities, labels));
-        metrics.put("buckets", bucketAnalysis(probabilities, labels, settings));
-        return metrics;
+    private String fingerprint(StringBuilder value) {
+        return org.springframework.util.DigestUtils.md5DigestAsHex(
+                value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
-    /**
-     * 冲/稳/保分档的模拟达线率（检验概率分档的业务含义）。
-     */
-    private List<Map<String, Object>> bucketAnalysis(List<Double> probabilities, List<Boolean> labels, ModelConfigService.Settings settings) {
-        String[] order = {"冲", "稳", "保"};
-        Map<String, int[]> stats = new LinkedHashMap<>();
-        Map<String, Double> probSum = new HashMap<>();
-        for (String bucket : order) {
-            stats.put(bucket, new int[2]);
-            probSum.put(bucket, 0.0);
+    private record Segment(int start, int end, int score) {}
+
+    private List<Segment> segments(List<Map<String, Object>> rows, String province) {
+        var segments = new HashSet<Segment>();
+        for (var row : rows) {
+            Integer score = rankConverter.toInt(row.get("scoreValue"));
+            Integer end = rankConverter.toInt(row.get("cumulativeCount"));
+            Integer count = rankConverter.toInt(row.get("segmentCount"));
+            if (score == null || score < 0 || score > ScoreLimits.maxScoreFor(province)
+                    || end == null || count == null || count <= 0 || count > end) continue;
+            segments.add(new Segment(end - count + 1, end, score));
         }
-        for (int i = 0; i < probabilities.size(); i++) {
-            double p = probabilities.get(i);
-            String bucket = ProbabilityModel.bucket(p, settings.thresholdBao(), settings.thresholdWen());
-            stats.get(bucket)[0]++;
-            probSum.put(bucket, probSum.get(bucket) + p);
-            if (Boolean.TRUE.equals(labels.get(i))) {
-                stats.get(bucket)[1]++;
-            }
-        }
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (String bucket : order) {
-            int[] s = stats.get(bucket);
-            if (s[0] == 0) {
-                continue;
-            }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("bucket", bucket);
-            row.put("count", s[0]);
-            row.put("cutoffPassRate", round4((double) s[1] / s[0]));
-            row.put("avgProbability", round4(probSum.get(bucket) / s[0]));
-            list.add(row);
-        }
-        return list;
+        return List.copyOf(segments);
     }
 
-    /**
-     * 对“是否达线”的布尔预测算准确率（基线方法）。
-     */
-    private Map<String, Object> evaluateBoolean(List<Boolean> preds, List<Boolean> labels) {
-        int n = preds.size();
-        Map<String, Object> metrics = new LinkedHashMap<>();
-        if (n == 0) {
-            metrics.put("size", 0);
-            return metrics;
+    private Integer scoreForRank(List<Segment> segments, long rank) {
+        Integer score = null;
+        for (var segment : segments) {
+            if (rank < segment.start || rank > segment.end) continue;
+            if (score != null && score != segment.score) return null;
+            score = segment.score;
         }
-        int correct = 0;
-        for (int i = 0; i < n; i++) {
-            if (Boolean.TRUE.equals(preds.get(i)) == Boolean.TRUE.equals(labels.get(i))) {
-                correct++;
-            }
-        }
-        metrics.put("size", n);
-        metrics.put("accuracy", round4((double) correct / n));
-        metrics.put("note", "基线采用最近可比年份组内中位数");
-        return metrics;
-    }
-
-    /**
-     * 分档校准：每 0.1 概率区间内的模拟达线率。
-     */
-    private List<Map<String, Object>> calibration(List<Double> probabilities, List<Boolean> labels) {
-        int bins = 10;
-        int[] counts = new int[bins];
-        int[] positives = new int[bins];
-        double[] probSums = new double[bins];
-        for (int i = 0; i < probabilities.size(); i++) {
-            double p = probabilities.get(i);
-            int bin = Math.min(bins - 1, (int) Math.floor(p * bins));
-            counts[bin]++;
-            probSums[bin] += p;
-            if (Boolean.TRUE.equals(labels.get(i))) {
-                positives[bin]++;
-            }
-        }
-        List<Map<String, Object>> list = new ArrayList<>();
-        for (int b = 0; b < bins; b++) {
-            if (counts[b] == 0) {
-                continue;
-            }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("range", String.format("%.1f-%.1f", b * 0.1, (b + 1) * 0.1));
-            row.put("count", counts[b]);
-            row.put("avgProbability", round4(probSums[b] / counts[b]));
-            row.put("cutoffPassRate", round4((double) positives[b] / counts[b]));
-            list.add(row);
-        }
-        return list;
-    }
-
-    /**
-     * ROC AUC（Mann-Whitney U，概率相同取平均秩）。
-     */
-    private double auc(List<Double> probabilities, List<Boolean> labels) {
-        int n = probabilities.size();
-        List<int[]> order = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            order.add(new int[]{i});
-        }
-        order.sort((a, b) -> Double.compare(probabilities.get(a[0]), probabilities.get(b[0])));
-        double[] ranks = new double[n];
-        int i = 0;
-        while (i < n) {
-            int j = i;
-            while (j + 1 < n && probabilities.get(order.get(j + 1)[0])
-                    .equals(probabilities.get(order.get(i)[0]))) {
-                j++;
-            }
-            double avgRank = (i + j) / 2.0 + 1;
-            for (int k = i; k <= j; k++) {
-                ranks[order.get(k)[0]] = avgRank;
-            }
-            i = j + 1;
-        }
-        double sumRankPos = 0;
-        int nPos = 0;
-        int nNeg = 0;
-        for (int k = 0; k < n; k++) {
-            if (Boolean.TRUE.equals(labels.get(k))) {
-                sumRankPos += ranks[k];
-                nPos++;
-            } else {
-                nNeg++;
-            }
-        }
-        if (nPos == 0 || nNeg == 0) {
-            return 0.5;
-        }
-        return (sumRankPos - nPos * (nPos + 1) / 2.0) / ((double) nPos * nNeg);
-    }
-
-    /**
-     * 位次 -> 分数，使用目标年一分一段（按累计人数升序查找第一个 >= 位次的分数段）。
-     */
-    private Integer scoreForRank(int[] scoreValues, long[] cumulative, long rank) {
-        for (int i = 0; i < cumulative.length; i++) {
-            if (cumulative[i] >= rank) {
-                return scoreValues[i];
-            }
-        }
-        return null;
+        return score;
     }
 
     private Map<String, Object> config(ModelConfigService.Settings settings) {
@@ -360,24 +290,10 @@ public class BacktestService {
         config.put("thresholdWen", settings.thresholdWen());
         config.put("yearDecay", ProbabilityModel.YEAR_DECAY);
         config.put("ratioRange", "0.7~1.3");
+        config.put("ratios", RATIOS.clone());
+        config.put("decisionThreshold", BacktestMetrics.DECISION_THRESHOLD);
+        config.put("calibrationBins", BacktestMetrics.BIN_COUNT);
+        config.put("smallSampleThreshold", BacktestMetrics.SMALL_SAMPLE);
         return config;
-    }
-
-    private Long toLong(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number) {
-            return ((Number) value).longValue();
-        }
-        try {
-            return Long.valueOf(String.valueOf(value));
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private double round4(double v) {
-        return Math.round(v * 10000) / 10000.0;
     }
 }

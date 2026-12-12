@@ -5,11 +5,14 @@ import com.linfan.gaokao.recommend.dto.ProbabilityRequest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -22,6 +25,7 @@ final class AdmissionCatalog {
     record Program(Course course, String batch, String project) {}
     record Group(Program program, String group) {}
     record Variant(Group group, String code, String type, String note, String subjects, Integer tuition) {}
+    private record Match(Group source, List<Map<String, Object>> rows, boolean inferred, boolean mapped) {}
     record Target(Map<String, Object> row, Group group, CutoffModel model,
                   String scope, boolean referenceOnly, Integer baselineRank) {
         String text(String key) { return value(row, key); }
@@ -32,40 +36,58 @@ final class AdmissionCatalog {
     }
 
     private final List<Target> targets = new ArrayList<>();
+    private final List<Map<String, Object>> historicalReferences = new ArrayList<>();
     private final Map<Course, List<Target>> index = new HashMap<>();
     final boolean referenceOnly;
     final String coverage;
-    final boolean mappedHistory;
+    final String historyMappingNote;
 
     AdmissionCatalog(List<Map<String, Object>> plans, List<Map<String, Object>> scores,
                      String coverage, String category, String strategy, int examYear,
                      LineDiffCalculator calculator, Map<String, Integer> lines) {
+        this(plans, scores, coverage, category, strategy, examYear, calculator, lines, AdmissionMappings.empty());
+    }
+
+    AdmissionCatalog(List<Map<String, Object>> plans, List<Map<String, Object>> scores,
+                     String coverage, String category, String strategy, int examYear,
+                     LineDiffCalculator calculator, Map<String, Integer> lines, AdmissionMappings mappings) {
         this.coverage = coverage == null ? "UNKNOWN" : coverage;
         this.referenceOnly = plans.isEmpty() && !"COMPLETE".equals(coverage);
-        this.mappedHistory = scores.stream().anyMatch(row -> !category.equals(value(row, "category")));
-        Map<Program, Map<Integer, Map<String, List<Map<String, Object>>>>> history = new LinkedHashMap<>();
-        Map<Program, Integer> latest = new HashMap<>();
+        var fallbackCategories = new TreeSet<String>();
+        Map<Program, TreeMap<Integer, Map<String, List<Map<String, Object>>>>> history = new LinkedHashMap<>();
         for (var row : scores) {
-            if (number(row, "minRank") == null || number(row, "minRank") < 1) continue;
+            if (number(row, "minRank") == null || number(row, "minRank") < 1 || number(row, "minScore") == null) continue;
             Group key = key(row);
             int year = number(row, "examYear");
-            latest.merge(key.program, year, Math::max);
+            if (year < examYear - 3 || year >= examYear) continue;
+            if (!category.equals(value(row, "category"))) {
+                fallbackCategories.add(year + " 年" + value(row, "category"));
+            }
             history.computeIfAbsent(key.program, k -> new TreeMap<>())
                     .computeIfAbsent(year, k -> new HashMap<>())
                     .computeIfAbsent(key.group, k -> new ArrayList<>()).add(row);
         }
+        this.historyMappingNote = fallbackCategories.isEmpty() ? null
+                : "缺少对应科类的年份按" + String.join("、", fallbackCategories) + "近似匹配，仅供参考";
 
         Map<Variant, Map<String, Object>> variants = new LinkedHashMap<>();
+        Set<Program> represented = new HashSet<>();
+        Map<String, Set<String>> schoolBatches = new HashMap<>();
         if (referenceOnly) {
             // 仅以每个项目最近可用年份的组别作为历史参考，不能暗示仍在招。
-            history.forEach((program, years) -> years.get(latest.get(program)).values().forEach(rows -> {
+            history.forEach((program, years) -> years.lastEntry().getValue().values().forEach(rows -> {
                 var row = TargetAggregator.choose(rows, strategy);
                 variants.put(variant(row), row);
             }));
         } else {
             for (var row : plans) {
+                var variant = variant(row);
+                // 计划明确为零的项目也不应回退到历史参考。
+                var program = variant.group.program;
+                represented.add(program);
+                schoolBatches.computeIfAbsent(program.course.school, k -> new HashSet<>()).add(program.batch);
                 if (number(row, "planCount") == null || number(row, "planCount") > 0) {
-                    variants.putIfAbsent(variant(row), row);
+                    variants.putIfAbsent(variant, row);
                 }
             }
         }
@@ -77,37 +99,60 @@ final class AdmissionCatalog {
         for (var entry : variants.entrySet()) {
             var group = entry.getKey().group;
             var row = new LinkedHashMap<>(entry.getValue());
-            var years = history.getOrDefault(group.program, Map.of());
+            var previous = mappings.underPreviousName(group.program);
+            if (previous != null && schoolBatches.containsKey(previous.course.school)) previous = null;
+            boolean single = !"*".equals(singleGroups.get(group.program));
             var matched = new ArrayList<Map<String, Object>>(3);
+            var sources = new ArrayList<String>();
             Integer baselineRank = null;
             boolean approximate = false;
             boolean multiple = false;
-            for (var groups : years.values()) {
-                var pool = groups.get(group.group);
-                // 若某一年存在其他同名组，绝不从别的组借用门槛。单一组换号时保留明确的近似标记。
-                if (pool == null && groups.size() == 1 && !"*".equals(singleGroups.get(group.program))) {
-                    pool = groups.values().iterator().next();
-                    approximate = true;
+            boolean changedCategory = false;
+            for (int year = examYear - 3; year < examYear; year++) {
+                var match = match(history, mappings, year, group, previous, single);
+                if (match == null) continue;
+                if (match.mapped) {
+                    var from = match.source.program;
+                    sources.add(year + " 年 " + from.course.school + " · " + from.course.major + " · "
+                            + from.batch + (match.source.group.isEmpty() ? "" : " · " + match.source.group + " 组"));
+                    represented.add(from);
                 }
-                if (pool == null) continue;
-                multiple |= pool.size() > 1;
-                matched.add(TargetAggregator.choose(pool, strategy));
-                baselineRank = number(TargetAggregator.choose(pool, TargetAggregator.MEDIAN), "minRank");
+                approximate |= match.inferred;
+                multiple |= match.rows.size() > 1;
+                var sample = TargetAggregator.choose(match.rows, strategy);
+                changedCategory |= !category.equals(value(sample, "category"));
+                matched.add(sample);
+                baselineRank = number(TargetAggregator.choose(match.rows, TargetAggregator.MEDIAN), "minRank");
             }
             if (!matched.isEmpty()) {
                 var base = matched.get(matched.size() - 1);
+                row.put("baseYear", base.get("examYear"));
+                row.put("baseMinScore", base.get("minScore"));
+                row.put("baseMinRank", base.get("minRank"));
                 for (var field : List.of("schoolProvince", "is985", "is211")) {
                     if (base.get(field) != null) row.putIfAbsent(field, base.get(field));
                 }
             }
-            String scope = approximate ? "同批次同项目单一组跨年近似"
-                    : group.group.isEmpty() ? "同批次同项目专业汇总" : "同批次同项目专业组";
-            if (multiple) scope += "（组内方向汇总）";
+            row.put("rankSamples", matched.size());
+            if (!sources.isEmpty()) row.put("mappedSources", sources);
+            String scope = evidence(matched, group, !sources.isEmpty(), approximate, multiple, changedCategory);
             // 只缓存与考生成绩无关的模型参数及精简历史，不在每次推荐里重复拟合几万个项目。
-            var model = CutoffModel.fit(matched, examYear, calculator, lines);
+            var model = CutoffModel.fit(matched, examYear, group.program.batch, calculator, lines);
             Target target = new Target(row, group, model, scope, referenceOnly, baselineRank);
             targets.add(target);
             index.computeIfAbsent(group.program.course, k -> new ArrayList<>()).add(target);
+        }
+        // 部分计划不应遮住其他项目的历史记录。这些行不进入当年评估、志愿匹配和回测索引。
+        if (!referenceOnly && !"COMPLETE".equals(coverage)) {
+            history.forEach((program, years) -> {
+                if (represented.contains(program)) return;
+                // 未核验的归档库中，同校同批计划已存在时，不主动补出往年开设但可能已停招的专业。
+                if (!"PARTIAL".equals(coverage)
+                        && schoolBatches.getOrDefault(program.course.school, Set.of()).contains(program.batch)) return;
+                for (var rows : years.lastEntry().getValue().values()) {
+                    historicalReferences.add(TargetAggregator.choose(rows, strategy));
+                }
+            });
         }
         targets.sort(Comparator.comparing((Target t) -> t.text("schoolName"))
                 .thenComparing(t -> t.text("majorName")).thenComparing(t -> t.text("batch"))
@@ -116,6 +161,46 @@ final class AdmissionCatalog {
     }
 
     List<Target> targets() { return targets; }
+    List<Map<String, Object>> historicalReferences() { return historicalReferences; }
+
+    private static Match match(Map<Program, TreeMap<Integer, Map<String, List<Map<String, Object>>>>> history,
+                               AdmissionMappings mappings, int year, Group target, Program previous, boolean single) {
+        var links = mappings.sources(year, target);
+        // 指定年份的人工映射优先于同号匹配。映射冲突或指定记录缺失时不猜测。
+        if (links.size() > 1) return null;
+        Group source = links.isEmpty() ? target : links.iterator().next();
+        var years = history.get(source.program);
+        var groups = years == null ? null : years.get(year);
+        if (groups == null && links.isEmpty() && previous != null) {
+            source = new Group(previous, target.group);
+            years = history.get(previous);
+            groups = years == null ? null : years.get(year);
+        }
+        if (groups == null) return null;
+        var rows = groups.get(source.group);
+        // 单一组换号时保留近似标记。年内有多个同名组时不从其他组借用门槛。
+        boolean inferred = rows == null && links.isEmpty() && groups.size() == 1 && single;
+        if (inferred) {
+            source = new Group(source.program, groups.keySet().iterator().next());
+            rows = groups.get(source.group);
+        }
+        if (rows == null || !mappings.canUse(year, source, target)) return null;
+        return new Match(source, rows, inferred, !links.isEmpty() || !source.program.equals(target.program));
+    }
+
+    private static String evidence(List<Map<String, Object>> matched, Group group, boolean mapped,
+                                   boolean approximate, boolean multiple, boolean changedCategory) {
+        if (matched.isEmpty()) return "暂无可比年份";
+        var years = new ArrayList<String>();
+        for (var row : matched) years.add(value(row, "examYear"));
+        String scope = matched.size() + " 年（" + String.join("/", years) + "）";
+        if (mapped) scope += " · 跨年映射";
+        if (approximate) scope += " · 组号近似";
+        if (changedCategory) scope += " · 科类近似";
+        if (!mapped && !approximate) scope += group.group.isEmpty() ? " · 专业汇总" : " · 同组号";
+        if (multiple) scope += " · 组内方向汇总";
+        return scope;
+    }
 
     List<Target> find(ProbabilityRequest request) {
         Course course = new Course(request.getSchoolName().trim(), request.getMajorName().trim());
