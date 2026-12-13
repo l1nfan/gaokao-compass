@@ -11,7 +11,7 @@
       <div v-for="source in item.mappedSources" :key="source">{{ source }}</div>
     </details>
     <el-tag v-if="item.referenceOnly" type="warning" effect="plain" size="small">无当年计划，仅供参考</el-tag>
-    <el-tag v-if="item.eligibility" :type="eligibility.type" effect="plain" size="small">{{ eligibility.text }}</el-tag>
+    <el-tag :type="eligibility.type" effect="plain" size="small">{{ eligibility.text }}</el-tag>
     <div v-if="item.eligibilityNote" class="detail">{{ item.eligibilityNote }}</div>
     <div v-if="reason && reason !== item.eligibilityNote" class="detail">{{ reason }}</div>
   </div>
@@ -19,6 +19,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { eligibilityTag } from '../utils/plan'
 
 const props = defineProps({ item: { type: Object, required: true } })
 const reason = computed(() => props.item.evaluationReason || props.item.reason)
@@ -27,11 +28,7 @@ const identity = computed(() => {
   return [schoolCode && '院校 ' + schoolCode, majorCode && '专业 ' + majorCode,
     majorGroup && '专业组 ' + majorGroup, enrollType].filter(Boolean).join(' · ')
 })
-const eligibility = computed(() => {
-  if (props.item.eligibility === 'MATCH') return { type: 'success', text: '选科匹配' }
-  if (props.item.eligibility === 'MISMATCH') return { type: 'danger', text: '选科不符' }
-  return { type: 'warning', text: '资格待核验' }
-})
+const eligibility = computed(() => eligibilityTag(props.item))
 </script>
 
 <style scoped>

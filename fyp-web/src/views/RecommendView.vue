@@ -126,6 +126,8 @@
       </el-form>
       <el-alert type="info" :closable="false" show-icon
                 title="修改条件后自动更新推荐。系统按考生选科排除已知不符合要求的专业，资格待核验的项目请查阅招生章程。" />
+      <el-alert v-if="notes" type="warning" :closable="false" show-icon class="guest-tip" :title="notes"
+                :description="priorPlanYear ? `筛选项和专业联想还包含 ${priorPlanYear} 年的记录，选择后会单列历史参考。` : ''" />
       <el-alert v-if="unavailableYear" type="warning" :closable="false" show-icon class="guest-tip"
                 :title="`当前没有 ${form.examYear} 年数据，已保留考生年份和成绩。可手动选择参考年份，切换后会清空原位次。`" />
       <el-alert v-if="!auth.isLoggedIn" type="warning" :closable="false" show-icon class="guest-tip"
@@ -148,8 +150,14 @@
                 title="暂无当年招生计划。以下分档和概率仅模拟历史门槛，请另行核实当年招生资格、专业组与批次。" />
       <el-alert v-if="result.historyMappingNote" type="warning" show-icon :closable="false"
                 :title="result.historyMappingNote" class="history-note" />
+      <el-alert v-if="result.historyNote" type="warning" show-icon :closable="false"
+                :title="result.historyNote" class="history-note" />
       <el-alert v-if="preferencesText" type="success" show-icon :closable="false"
                 :title="preferencesText" class="history-note" />
+      <p class="result-meta">
+        {{ result.candidate.subjectChoice || '选科未填写' }} · 选科冲突已排除 {{ result.excludedBySubjects ?? 0 }} 项
+        · 待评估 {{ result.pendingCount ?? 0 }} 项 · 模型 {{ result.modelVersion || '—' }} · 数据 {{ result.dataVersion || '—' }}
+      </p>
       <div v-if="aiEnabled && result.matchedCount !== 0" class="ai-explain-card">
         <div class="ai-explain-head">
           <div>
@@ -307,7 +315,7 @@ const form = reactive({
   excludeSpecial: true, limitPerLayer: null,
   studentUserId: null, enrollType: '', subjectChoice: '', maxTuition: null, usePreferences: true
 })
-const { years, scopeCategories, preferredCategory, rankingHint, planYear, priorPlanYear, loadCoverage } =
+const { years, scopeCategories, preferredCategory, rankingHint, planYear, priorPlanYear, notes, loadCoverage } =
   useExamScope(form, false)
 const unavailableYear = computed(() => !years.value.includes(form.examYear))
 const selectableYears = computed(() => [...new Set([profileYear.value, ...years.value].filter(Boolean))])
@@ -369,8 +377,10 @@ const layerCards = computed(() => {
 let scopeVersion = 0
 let majorVersion = 0
 let schoolVersion = 0
+// 档案请求单独计数：表单变化会递增 generation，不能用它判断档案是否过期。
+let profileVersion = 0
 async function loadProfile() {
-  const initial = generation
+  const seq = ++profileVersion
   if (!auth.isLoggedIn) {
     return
   }
@@ -378,7 +388,7 @@ async function loadProfile() {
     let data
     if (auth.role === 'PARENT') {
       const bound = await listMyStudents()
-      if (initial !== generation) return
+      if (seq !== profileVersion) return
       students.value = bound || []
       if (!students.value.length) {
         ElMessage.warning('家长账号尚未绑定考生，请先到“绑定的考生”页面绑定')
@@ -396,7 +406,8 @@ async function loadProfile() {
     } else {
       data = await getMyProfile()
     }
-    if (data && (auth.role === 'PARENT' || initial === generation)) {
+    if (seq !== profileVersion) return
+    if (data) {
       form.province = data.province || form.province
       profileYear.value = Number(data.examYear) || null
       if (profileYear.value) form.examYear = profileYear.value
@@ -614,6 +625,7 @@ function cancelGeneration() {
 }
 onBeforeUnmount(() => {
   scopeVersion++
+  profileVersion++
   cancelGeneration()
 })
 watch([form, only985, only211], () => {

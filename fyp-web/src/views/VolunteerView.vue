@@ -44,7 +44,7 @@
           <template #header>
             <span>{{ currentPlanId ? (isConfirmed ? '方案信息（已确认，只读）' : '编辑方案信息') : '新建方案' }}</span>
           </template>
-          <el-form :model="planForm" label-width="80px" size="small" :disabled="saving || loadingDetail">
+          <el-form :model="planForm" label-width="76px" size="small" :disabled="saving || loadingDetail" class="plan-form">
             <el-form-item label="方案名称">
               <el-input v-model="planForm.name" placeholder="如：冲稳保均衡版" :disabled="isConfirmed" />
             </el-form-item>
@@ -54,30 +54,45 @@
                 <el-option v-for="s in students" :key="s.studentUserId" :label="s.username" :value="s.studentUserId" />
               </el-select>
             </el-form-item>
-            <el-form-item label="高考省份">
-              <el-select v-model="planForm.province" style="width: 100%" :disabled="isConfirmed" @change="onPlanScopeChange">
-                <el-option v-for="p in provinces" :key="p" :label="p" :value="p" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="高考年份">
-              <el-input-number v-model="planForm.examYear" :min="2022" :max="2035" :disabled="isConfirmed" @change="onPlanScopeChange" />
-            </el-form-item>
-            <el-form-item label="科类">
-              <el-select v-model="planForm.category" style="width: 100%" :disabled="isConfirmed" @change="onPlanScopeChange">
-                <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="考生选科">
-              <SubjectChoice v-model="planForm.subjectChoice" :disabled="isConfirmed" />
-            </el-form-item>
-            <el-form-item label="分数">
-              <el-input-number v-model="planForm.score" :min="0" :max="maxScoreFor(planForm.province)" :disabled="isConfirmed"
-                               style="width: 100%" @change="onPlanScoreChange" />
-            </el-form-item>
-            <el-form-item label="位次">
-              <el-input-number v-model="planForm.rankNo" :min="1" :disabled="isConfirmed"
-                               style="width: 100%" @change="onPlanRankChange" />
-            </el-form-item>
+            <el-row :gutter="10">
+              <el-col :span="12">
+                <el-form-item label="高考省份">
+                  <el-select v-model="planForm.province" :disabled="isConfirmed" @change="onPlanScopeChange">
+                    <el-option v-for="p in provinces" :key="p" :label="p" :value="p" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="高考年份">
+                  <el-input-number v-model="planForm.examYear" :min="2022" :max="2035" :disabled="isConfirmed"
+                                   controls-position="right" @change="onPlanScopeChange" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="科类">
+                  <el-select v-model="planForm.category" :disabled="isConfirmed" @change="onPlanScopeChange">
+                    <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="分数">
+                  <el-input-number v-model="planForm.score" :min="0" :max="maxScoreFor(planForm.province)"
+                                   :disabled="isConfirmed" controls-position="right" @change="onPlanScoreChange" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="位次">
+                  <el-input-number v-model="planForm.rankNo" :min="1" :disabled="isConfirmed"
+                                   controls-position="right" @change="onPlanRankChange" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="24">
+                <el-form-item label="考生选科">
+                  <SubjectChoice v-model="planForm.subjectChoice" :disabled="isConfirmed" />
+                </el-form-item>
+              </el-col>
+            </el-row>
             <el-form-item label="备注">
               <el-input v-model="planForm.remark" :disabled="isConfirmed" />
             </el-form-item>
@@ -121,36 +136,49 @@
 
             <ul v-if="items.length" class="volunteer-list">
               <li v-for="(item, index) in items" :key="item.id"
-                  class="volunteer-item" :class="{ dragging: dragIndex === index }"
+                  class="volunteer-item" :class="{ dragging: dragIndex === index, expanded: detailId === item.id }"
                   :draggable="planEditable" @dragstart="onDragStart(index)" @dragover.prevent @drop="onDrop(index)">
-                <span class="drag-handle" title="按住拖拽排序">⋮⋮</span>
-                <span class="order" :class="bucketClass(item.bucket)">{{ index + 1 }}</span>
-                <div class="vol-info">
-                  <div class="vol-school">{{ item.schoolName }}</div>
-                  <div class="vol-major">{{ item.majorName || '（未指定专业）' }} · {{ item.batch || '—' }}</div>
+                <div class="vol-row" @click="toggleDetail(item.id)">
+                  <span class="drag-handle" title="按住拖拽排序" @click.stop>⋮⋮</span>
+                  <span class="order" :class="bucketClass(item.bucket)">{{ index + 1 }}</span>
+                  <div class="vol-info">
+                    <div class="vol-school">{{ item.schoolName }}</div>
+                    <div class="vol-major">
+                      {{ item.majorName || '（未指定专业）' }}
+                      <span class="muted"> · {{ item.batch || '—' }}<template v-if="item.majorGroup"> · {{ item.majorGroup }} 组</template></span>
+                    </div>
+                    <div class="vol-meta">
+                      <el-tag size="small" :type="eligibilityTag(item).type" effect="plain">{{ eligibilityTag(item).text }}</el-tag>
+                      <span class="muted">历史 {{ historyYears(item.historyScope) }}</span>
+                      <span v-if="item.subjectRequirement" class="muted">{{ item.subjectRequirement }}</span>
+                    </div>
+                  </div>
+                  <div class="vol-eval">
+                    <el-tag v-if="item.bucket" :type="bucketType(item.bucket)" size="small">{{ item.bucket }}</el-tag>
+                    <span v-if="item.probability !== null && item.probability !== undefined" class="prob">
+                      {{ (Number(item.probability) * 100).toFixed(1) }}%
+                    </span>
+                    <span v-else class="prob muted">待评估</span>
+                    <span class="predicted">门槛 {{ item.predictedRank ? formatRank(item.predictedRank) : '—' }}</span>
+                  </div>
+                  <div v-if="planEditable" class="ops" @click.stop>
+                    <el-button link size="small" :disabled="index === 0" @click="move(index, -1)">上移</el-button>
+                    <el-button link size="small" :disabled="index === items.length - 1" @click="move(index, 1)">下移</el-button>
+                    <el-button link size="small" type="primary" @click="openItemDialog(item)">编辑</el-button>
+                    <el-button link size="small" type="danger" @click="removeItem(item)">删除</el-button>
+                  </div>
+                  <span class="chevron" :class="{ open: detailId === item.id }">›</span>
+                </div>
+                <div v-if="detailId === item.id" class="vol-detail">
                   <TargetNotes :item="item" />
-                </div>
-                <div class="vol-eval">
-                  <el-tag v-if="item.bucket" :type="bucketType(item.bucket)" size="small">{{ item.bucket }}</el-tag>
-                  <span v-if="item.probability !== null && item.probability !== undefined" class="prob">
-                    {{ (Number(item.probability) * 100).toFixed(1) }}%
-                  </span>
-                  <span v-else class="prob muted">待评估</span>
-                  <div class="predicted">预测门槛 {{ item.predictedRank ? item.predictedRank + ' 位' : '—' }}</div>
-                </div>
-                <div v-if="planEditable" class="ops">
-                  <el-button link size="small" :disabled="index === 0" @click="move(index, -1)">上移</el-button>
-                  <el-button link size="small" :disabled="index === items.length - 1" @click="move(index, 1)">下移</el-button>
-                  <el-button link size="small" type="primary" @click="openItemDialog(item)">编辑</el-button>
-                  <el-button link size="small" type="danger" @click="removeItem(item)">删除</el-button>
                 </div>
               </li>
             </ul>
             <el-empty v-else description="还没有志愿，点击右上角「添加志愿」" :image-size="60" />
 
-            <div v-if="gradient.tips && gradient.tips.length" class="tips">
-              <el-alert v-for="(tip, i) in gradient.tips" :key="i" :title="tip" type="warning"
-                        :closable="false" show-icon class="tip" />
+            <div v-if="gradient.tips && gradient.tips.length" class="tips-box">
+              <div class="tips-head">需要注意</div>
+              <div v-for="(tip, i) in gradient.tips" :key="i" class="tips-line">· {{ tip }}</div>
             </div>
           </template>
           <el-empty v-else description="请先创建或选择一个方案" :image-size="60" />
@@ -220,7 +248,7 @@
 
 <script setup>
 import { provinces, useExamScope, defaultYear } from '../composables/useExamScope'
-import { targetFields, bucketType } from '../utils/plan'
+import { targetFields, bucketType, eligibilityTag } from '../utils/plan'
 import TargetNotes from '../components/TargetNotes.vue'
 import { listMyStudents } from '../api/auth'
 import SubjectChoice from '../components/SubjectChoice.vue'
@@ -263,6 +291,7 @@ const majorLoading = ref(false)
 const batchOptions = ref([])
 const subjectOptions = ref([])
 const dragIndex = ref(-1)
+const detailId = ref(null)
 let conversionId = 0
 
 const items = computed(() => detail.value.items || [])
@@ -275,6 +304,19 @@ const canSubmit = computed(() => isStudent.value && planEditable.value && items.
 
 function bucketClass(bucket) {
   return bucket === '冲' ? 'order-chong' : bucket === '稳' ? 'order-wen' : bucket === '保' ? 'order-bao' : ''
+}
+
+function toggleDetail(id) {
+  detailId.value = detailId.value === id ? null : id
+}
+
+function historyYears(scope) {
+  const match = /^(\d+)\s*年/.exec(scope || '')
+  return match ? match[1] + ' 年' : '—'
+}
+
+function formatRank(value) {
+  return Number(value).toLocaleString('zh-CN')
 }
 
 async function loadPlans() {
@@ -303,6 +345,7 @@ async function selectPlan(id) {
 function applyPlan(data) {
   conversionId++
   dragIndex.value = -1
+  detailId.value = null
   currentPlanId.value = data.id
   detail.value = data
   Object.assign(planForm, {
@@ -804,15 +847,18 @@ onMounted(() => {
   padding: 0;
 }
 .volunteer-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
+  display: block;
+  padding: 8px 10px;
   border: 1px solid #e4e7ed;
   border-radius: 6px;
   margin-bottom: 8px;
   background: #fff;
-  cursor: grab;
+}
+.vol-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
 }
 .volunteer-item.dragging {
   opacity: 0.5;
@@ -868,36 +914,103 @@ onMounted(() => {
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
-.vol-eval {
-  width: 120px;
-  text-align: right;
+.vol-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.vol-meta .muted {
+  color: #909399;
+}
+.vol-detail {
+  margin-top: 8px;
+  padding: 8px 12px 8px 44px;
+  border-top: 1px dashed #e4e7ed;
+  border-radius: 4px;
+  background: #fafafa;
+}
+.chevron {
   flex-shrink: 0;
+  width: 14px;
+  color: #c0c4cc;
+  font-size: 18px;
+  line-height: 1;
+  text-align: center;
+  transition: transform 0.15s;
+}
+.chevron.open {
+  transform: rotate(90deg);
+  color: #409eff;
+}
+.vol-eval {
+  width: 148px;
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px 6px;
+  text-align: right;
+}
+.vol-eval .predicted {
+  flex-basis: 100%;
 }
 .prob {
   color: #303133;
   font-weight: 600;
-  margin-left: 6px;
+  font-size: 13px;
 }
 .muted {
   color: #c0c4cc;
 }
 .predicted {
   color: #909399;
-  font-size: 12px;
-  margin-top: 2px;
+  font-size: 11px;
 }
 .ops {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
 }
-.tips {
+.ops :deep(.el-button + .el-button) {
+  margin-left: 6px;
+}
+.plan-form :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+.plan-form :deep(.el-input-number),
+.plan-form :deep(.el-select) {
+  width: 100%;
+}
+.tips-box {
   margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid #faecd8;
+  border-left: 3px solid #e6a23c;
+  border-radius: 4px;
+  background: #fdf6ec;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #8a5a12;
 }
-.tip {
-  margin-bottom: 6px;
+.tips-head {
+  font-weight: 600;
 }
-@media (max-width: 1020px) {
-  .volunteer-item, .card-header { flex-wrap: wrap; }
-  .vol-info { min-width: 150px; }
-  .ops { margin-left: auto; }
+.tips-line {
+  margin-top: 2px;
+}
+@media (max-width: 1200px) {
+  .vol-row {
+    flex-wrap: wrap;
+  }
+  .vol-info {
+    flex-basis: 240px;
+  }
+  .ops {
+    margin-left: auto;
+  }
 }
 </style>

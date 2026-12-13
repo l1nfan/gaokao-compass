@@ -25,6 +25,12 @@ export function bucketType(bucket) {
   return ({ 冲: 'danger', 稳: 'warning', 保: 'success' })[bucket] || 'info'
 }
 
+export function eligibilityTag(item = {}) {
+  if (item.eligibility === 'MATCH') return { type: 'success', text: '选科匹配' }
+  if (item.eligibility === 'MISMATCH') return { type: 'danger', text: '选科不符' }
+  return { type: 'warning', text: '资格待核验' }
+}
+
 // 分档按未取整值判定。四舍五入跨过分界线时直接标注所在一侧，避免把“冲”显示成已经达到稳档。
 export function bucketPercent(percent, bucket, thresholds) {
   if (percent == null) return '—'

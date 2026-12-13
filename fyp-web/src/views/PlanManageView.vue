@@ -19,13 +19,13 @@
             <el-button type="warning" plain :disabled="toolbarDisabled" @click="openShare">分享方案</el-button>
             <el-button type="primary" plain :disabled="toolbarDisabled" @click="onExportCsv">导出 Excel（CSV）</el-button>
             <el-button type="success" plain :disabled="toolbarDisabled" @click="onExportPdf">导出 PDF</el-button>
-            <el-button :disabled="readOnly" @click="onRecompute">重新评估</el-button>
+            <el-button :disabled="toolbarDisabled" @click="onRecompute">重新评估</el-button>
             <el-button v-if="aiEnabled" type="primary" plain :disabled="toolbarDisabled || !assessment"
                        :loading="aiAuditing" @click="onAiAudit">AI 体检</el-button>
           </div>
 
           <el-alert type="info" :closable="false" show-icon class="model-note"
-                    title="模型根据历史录取门槛估算概率。覆盖率表示已评估的志愿占比，缺少数据的志愿不计入均值。模拟确认后的方案只能复制为草稿再调整。" />
+                    title="模型根据历史录取门槛估算概率。覆盖率表示已评估的志愿占比，缺少数据的志愿不计入均值。已确认方案可刷新评估，但不能修改志愿内容。" />
 
           <template v-if="assessment">
             <PlanSummary :plan="assessment" />
@@ -79,41 +79,58 @@
           </div>
           <el-alert v-if="compare?.note" :type="compare.versionMismatch ? 'warning' : 'info'" :title="compare.note" :closable="false" show-icon />
           <el-table v-if="compare" :data="compare.plans" border stripe class="compare-table">
-            <el-table-column prop="name" label="方案名称" min-width="150" />
-            <el-table-column prop="status" label="状态" width="90">
+            <el-table-column label="方案名称" min-width="190">
+              <template #default="{ row }">
+                <div class="plan-name">{{ row.name }}</div>
+                <div class="plan-scope">{{ row.province || '—' }} · {{ row.examYear ?? '—' }} · {{ row.category || '—' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="80" align="center">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.status === 'CONFIRMED' ? 'success' : 'info'">
                   {{ row.status === 'CONFIRMED' ? '已确认' : '草稿' }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="score" label="分数" width="80" />
-            <el-table-column prop="rankNo" label="位次" width="100" />
-            <el-table-column prop="itemCount" label="志愿数" width="80" />
-            <el-table-column label="模型 / 数据版本" min-width="180">
-              <template #default="{ row }">{{ row.modelVersion || '—' }} / {{ row.dataVersion || '—' }}</template>
-            </el-table-column>
-            <el-table-column label="冲/稳/保" width="150">
+            <el-table-column prop="score" label="分数" width="70" align="center" />
+            <el-table-column prop="rankNo" label="位次" width="90" align="center" />
+            <el-table-column prop="itemCount" label="志愿数" width="75" align="center" />
+            <el-table-column label="冲 / 稳 / 保" width="105" align="center">
               <template #default="{ row }">
                 {{ row.gradient.chong }} / {{ row.gradient.wen }} / {{ row.gradient.bao }}
               </template>
             </el-table-column>
-            <el-table-column label="平均概率" width="110">
+            <el-table-column label="平均概率" width="90" align="center">
               <template #default="{ row }">{{ averageText(row.probabilities) }}</template>
             </el-table-column>
-            <el-table-column label="评估覆盖率" min-width="180">
-              <template #default="{ row }">{{ coverageText(row.probabilities) }}</template>
-            </el-table-column>
-            <el-table-column label="风险等级" width="110">
+            <el-table-column label="覆盖率" width="90" align="center">
               <template #default="{ row }">
-                <el-tag size="small" :type="riskTagType(row.riskLevel)">{{ row.riskLevel }}</el-tag>
+                <el-tooltip :content="coverageText(row.probabilities)" placement="top">
+                  <span>{{ coverageShort(row.probabilities) }}</span>
+                </el-tooltip>
               </template>
             </el-table-column>
-            <el-table-column label="顺序" width="150">
+            <el-table-column label="风险等级" width="116" align="center">
               <template #default="{ row }">
-                <el-tag size="small" :type="row.orderOk == null ? 'info' : row.orderOk ? 'success' : 'warning'">
-                  {{ orderText(row) }}
-                </el-tag>
+                <el-tag size="small" :type="riskTagType(row.riskLevel)">{{ row.riskLevel || '待评估' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="顺序" width="110" align="center">
+              <template #default="{ row }">
+                <el-tooltip :content="row.orderOk == null ? '尚未评估' : orderText(row)" placement="top">
+                  <el-tag size="small" :type="row.orderOk == null ? 'info' : row.orderOk ? 'success' : 'warning'">
+                    {{ orderShort(row) }}
+                  </el-tag>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+            <el-table-column label="版本" width="90" align="center">
+              <template #default="{ row }">
+                <el-tooltip :content="versionText(row)" placement="top">
+                  <el-tag size="small" :type="row.modelVersion ? 'success' : 'info'" effect="plain">
+                    {{ row.modelVersion ? '已评估' : '未评估' }}
+                  </el-tag>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -328,7 +345,6 @@ async function onRecompute() {
   if (!(await ensureLogin('登录后才能重新评估方案'))) {
     return
   }
-  if (readOnly.value) return
   busy.value = true
   try {
     await recomputePlan(selectedPlanId.value)
@@ -462,6 +478,19 @@ async function onExportPdf() {
   ElMessage.success('PDF 已导出')
 }
 
+function orderShort(row) {
+  if (row.orderOk == null) return '—'
+  return row.orderOk ? '符合梯度' : '待调整'
+}
+
+function coverageShort(probabilities) {
+  return probabilities?.coveragePercent != null ? probabilities.coveragePercent + '%' : '—'
+}
+
+function versionText(row) {
+  return '模型 ' + (row.modelVersion || '—') + ' · 数据 ' + (row.dataVersion || '—')
+}
+
 async function onCompare() {
   if (!(await ensureLogin('登录后才能对比方案'))) {
     return
@@ -578,6 +607,19 @@ onMounted(async () => {
 }
 .compare-table {
   margin-top: 8px;
+}
+.compare-table :deep(.el-table__cell) {
+  padding: 8px 0;
+}
+.plan-name {
+  font-weight: 600;
+  line-height: 1.35;
+}
+.plan-scope {
+  margin-top: 2px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.35;
 }
 .share-box {
   margin-top: 16px;
