@@ -134,17 +134,19 @@ public interface ProbabilityDataMapper {
      * 某年份专业录取门槛。投档线可用于查询，不能充当专业录取线或回测标签。
      */
     @Select("<script>"
-            + "SELECT school_name AS schoolName, major_name AS majorName, exam_year AS examYear, "
-            + "       category, batch, school_code AS schoolCode, major_code AS majorCode, min_score AS minScore, min_rank AS minRank, "
-            + "       major_group AS majorGroup, school_province AS schoolProvince, "
-            + "       is_985 AS is985, is_211 AS is211, major_note AS majorNote, "
-            + "       subject_requirement AS subjectRequirement "
-            + "FROM major_admission_score "
-            + "WHERE province = #{province} "
-            + "  AND category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach> "
-            + "  AND exam_year = #{examYear} "
-            + "  AND min_rank IS NOT NULL AND min_score IS NOT NULL"
-            + "  AND (major_note IS NULL OR major_note NOT LIKE '%专业投档口径%')"
+            + "SELECT s.school_name AS schoolName, s.major_name AS majorName, s.exam_year AS examYear, "
+            + "       s.category, s.batch, s.school_code AS schoolCode, s.major_code AS majorCode, s.min_score AS minScore, s.min_rank AS minRank, "
+            + "       s.major_group AS majorGroup, s.school_province AS schoolProvince, u.city AS city, "
+            + "       s.is_985 AS is985, s.is_211 AS is211, s.major_note AS majorNote, "
+            + "       s.subject_requirement AS subjectRequirement "
+            + "FROM major_admission_score s "
+            + "LEFT JOIN (SELECT school_name, MAX(city) AS city FROM university GROUP BY school_name) u "
+            + "       ON u.school_name = s.school_name "
+            + "WHERE s.province = #{province} "
+            + "  AND s.category IN <foreach collection='categories' item='cat' open='(' separator=',' close=')'>#{cat}</foreach> "
+            + "  AND s.exam_year = #{examYear} "
+            + "  AND s.min_rank IS NOT NULL AND s.min_score IS NOT NULL"
+            + "  AND (s.major_note IS NULL OR s.major_note NOT LIKE '%专业投档口径%')"
             + "</script>")
     List<Map<String, Object>> selectYearTargets(@Param("province") String province,
                                                 @Param("categories") List<String> categories,

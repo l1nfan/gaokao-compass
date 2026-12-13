@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
  */
 final class AdmissionCatalog {
     private static final Pattern GROUP_DECORATION = Pattern.compile("[()（）\\s]");
+    private static final Set<String> MUNICIPALITIES = Set.of("北京", "上海", "天津", "重庆");
     // 原始归档自 2022 年开始，2023 及以前的目标年不可能凑满两年可比记录。
     private static final int SINGLE_YEAR_FALLBACK_MAX_YEAR = 2023;
     record Course(String school, String major) {}
@@ -237,6 +238,29 @@ final class AdmissionCatalog {
 
     static String groupNumber(String group) {
         return group == null ? "" : GROUP_DECORATION.matcher(group).replaceAll("");
+    }
+
+    /**
+     * 意向城市匹配：忽略“市”后缀；北京/上海/天津/重庆的区名按学校省份匹配。
+     * 城市未知时返回 true，避免因数据缺失把整个结果清空。
+     */
+    static boolean cityMatches(String city, String schoolProvince, List<String> preferredCities) {
+        if (preferredCities == null || preferredCities.isEmpty()) return true;
+        String actual = city == null ? "" : city.trim();
+        if (actual.isEmpty()) return true;
+        String province = schoolProvince == null ? "" : schoolProvince.trim();
+        for (String preferred : preferredCities) {
+            String target = normalizeCity(preferred);
+            if (target.isEmpty()) continue;
+            if (target.equals(normalizeCity(actual))) return true;
+            if (MUNICIPALITIES.contains(target) && target.equals(normalizeCity(province))) return true;
+        }
+        return false;
+    }
+
+    private static String normalizeCity(String value) {
+        String text = value == null ? "" : value.trim();
+        return text.endsWith("市") ? text.substring(0, text.length() - 1).trim() : text;
     }
 
     private static boolean accepts(String input, String actual) {

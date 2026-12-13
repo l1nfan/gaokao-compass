@@ -124,7 +124,8 @@ final class PlanOptimizer {
             boolean sameMajor = majors.contains(target.text("majorName"));
             if (wanted.isEmpty() ? !sameMajor : wanted.stream().noneMatch(target.text("majorName")::contains)) continue;
             if (!provinces.isEmpty() && !provinces.contains(target.text("schoolProvince"))) continue;
-            if (!cities.isEmpty() && !cities.contains(target.text("city"))) continue;
+            if (!cities.isEmpty() && !AdmissionCatalog.cityMatches(target.text("city"),
+                    target.text("schoolProvince"), cities)) continue;
             var tuition = AdmissionCatalog.number(target.row(), "tuition");
             if (tuitionLimit != null && (tuition == null || tuition > tuitionLimit)) continue;
             if (!"MATCH".equals(target.eligibility(plan.getCategory(), plan.getSubjectChoice(), tuitionLimit).status())) continue;

@@ -108,13 +108,12 @@ public class RecommendationService {
         List<Map<String, Object>> scored = new ArrayList<>();
         // 同名甚至同组的不同培养方向必须关联各自的模型，不能按院校专业名称合并。
         var models = new IdentityHashMap<Map<String, Object>, CutoffModel>();
+        var cityFlags = new IdentityHashMap<Map<String, Object>, Boolean>();
         List<Map<String, Object>> pending = new ArrayList<>();
         int ineligible = 0;
         for (var target : catalog.targets()) {
             var row = target.row();
             if (!matchesFilters(row, request, preferredProvinces, preferredMajors)) continue;
-            if (!preferredCities.isEmpty() && !preferredCities.contains(target.text("city"))
-                    && !target.text("city").isEmpty()) continue;
             Integer tuition = toInt(row.get("tuition"));
             if (maxTuition != null && tuition != null && tuition > maxTuition) continue;
             var eligibility = target.eligibility(category, choice, maxTuition);
@@ -123,6 +122,8 @@ public class RecommendationService {
                 continue;
             }
             var item = probability.assess(target, eligibility, resolved, catalog, settings, false);
+            cityFlags.put(item, AdmissionCatalog.cityMatches(target.text("city"), target.text("schoolProvince"),
+                    preferredCities));
             if (Boolean.TRUE.equals(item.get("available"))) {
                 scored.add(item);
                 models.put(item, target.model());
@@ -130,16 +131,31 @@ public class RecommendationService {
         }
         int limit = request.getLimitPerLayer() == null || request.getLimitPerLayer() <= 0
                 ? settings.defaultLimit() : Math.min(request.getLimitPerLayer(), 30);
-        var references = historicalReferences(catalog, request, preferredProvinces, preferredMajors, candidateRank, limit);
+        // 意向城市是软偏好：匹配项不足一层时补入其他城市，并优先展示匹配项。
+        boolean cityFallback = false;
+        long cityHits = 0;
+        if (!preferredCities.isEmpty()) {
+            int total = scored.size() + pending.size();
+            cityHits = cityFlags.values().stream().filter(Boolean::booleanValue).count();
+            if (cityHits < total && cityHits < limit) {
+                cityFallback = true;
+            } else if (cityHits < total) {
+                scored.removeIf(item -> !Boolean.TRUE.equals(cityFlags.get(item)));
+                pending.removeIf(item -> !Boolean.TRUE.equals(cityFlags.get(item)));
+                models.keySet().retainAll(scored);
+            }
+        }
+        var references = historicalReferences(catalog, request, preferredProvinces, preferredMajors,
+                preferredCities, candidateRank, limit);
         if (scored.isEmpty() && pending.isEmpty() && references.isEmpty()) {
             String hint = ineligible > 0 ? "所选科目与招生要求不一致，请核对选科组合"
                     : "请核对专业、批次和地区，或尝试关闭档案偏好筛选";
             throw new BizException("没有符合条件的推荐结果。" + hint);
         }
 
-        List<Map<String, Object>> chong = sortAndLimit(scored, "冲", limit);
-        List<Map<String, Object>> wen = sortAndLimit(scored, "稳", limit);
-        List<Map<String, Object>> bao = sortAndLimit(scored, "保", limit);
+        List<Map<String, Object>> chong = sortAndLimit(scored, "冲", limit, cityFlags, cityFallback);
+        List<Map<String, Object>> wen = sortAndLimit(scored, "稳", limit, cityFlags, cityFallback);
+        List<Map<String, Object>> bao = sortAndLimit(scored, "保", limit, cityFlags, cityFallback);
 
         var visible = new ArrayList<Map<String, Object>>(wen);
         visible.addAll(chong);
@@ -181,6 +197,10 @@ public class RecommendationService {
         result.put("matchedCount", scored.size() + pending.size());
         result.put("limitPerLayer", limit);
         result.put("layers", layers);
+        if (cityFallback) {
+            result.put("cityFallbackNote", "意向城市「" + String.join("、", preferredCities)
+                    + "」当前可匹配的当年计划只有 " + cityHits + " 项，已补充其他城市，并优先展示匹配项。");
+        }
         if (catalog.singleYearFallback) {
             result.put("historyNote", "部分项目只有 1 年可比录取记录，概率为降级估计，仅供参考");
         }
@@ -207,7 +227,8 @@ public class RecommendationService {
 
     /** 只保留位次最接近的少量历史项目。无当年计划，不能核验学费、选科或报考资格。 */
     private Map<String, Object> historicalReferences(AdmissionCatalog catalog, RecommendRequest request,
-                                                      List<String> provinces, List<String> majors, int rank, int limit) {
+                                                      List<String> provinces, List<String> majors,
+                                                      List<String> cities, int rank, int limit) {
         if (catalog.historicalReferences().isEmpty()) return Map.of();
         Comparator<Map<String, Object>> order = Comparator
                 .comparingInt((Map<String, Object> row) -> Math.abs(rank - toInt(row.get("minRank"))))
@@ -220,6 +241,8 @@ public class RecommendationService {
         int count = 0;
         for (var row : catalog.historicalReferences()) {
             if (!matchesFilters(row, request, provinces, majors)) continue;
+            if (!AdmissionCatalog.cityMatches(AdmissionCatalog.value(row, "city"),
+                    AdmissionCatalog.value(row, "schoolProvince"), cities)) continue;
             count++;
             if (nearest.size() == limit && order.compare(row, nearest.peek()) >= 0) continue;
             if (nearest.size() == limit) nearest.poll();
@@ -238,20 +261,28 @@ public class RecommendationService {
         return layer;
     }
 
-    private List<Map<String, Object>> sortAndLimit(List<Map<String, Object>> scored, String bucket, int limit) {
+    private List<Map<String, Object>> sortAndLimit(List<Map<String, Object>> scored, String bucket, int limit,
+                                                   Map<Map<String, Object>, Boolean> cityFlags, boolean cityFallback) {
         List<Map<String, Object>> list = new ArrayList<>();
         for (Map<String, Object> item : scored) {
             if (bucket.equals(item.get("bucket"))) {
                 list.add(item);
             }
         }
+        Comparator<Map<String, Object>> order;
         if ("保".equals(bucket)) {
             // 保底档概率普遍接近 100%，按预测门槛位次从难到易排序，优先展示与考生最接近的保底选项
-            list.sort((a, b) -> Integer.compare(toIntSafe(a.get("predictedRank")), toIntSafe(b.get("predictedRank"))));
+            order = Comparator.comparingInt((Map<String, Object> a) -> toIntSafe(a.get("predictedRank")));
         } else {
-            list.sort(Comparator.comparingDouble((Map<String, Object> m) ->
-                    ((Number) m.get("probability")).doubleValue()).reversed());
+            order = Comparator.comparingDouble((Map<String, Object> m) ->
+                    ((Number) m.get("probability")).doubleValue()).reversed();
         }
+        if (cityFallback) {
+            // 放宽城市后仍让匹配城市的项目排在前面。
+            order = Comparator.comparing((Map<String, Object> m) -> Boolean.TRUE.equals(cityFlags.get(m)))
+                    .reversed().thenComparing(order);
+        }
+        list.sort(order);
         return list.size() > limit ? new ArrayList<>(list.subList(0, limit)) : list;
     }
 

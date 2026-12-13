@@ -339,6 +339,37 @@ class VolunteerPlanServiceTest {
         assertThat(item.getBatch()).isEqualTo("本科批");
     }
 
+    @Test
+    void cityPreferenceMatchesSuffixedNamesAndFallsBackWhenSparse() {
+        JdbcTemplate jdbc = new JdbcTemplate(db);
+        jdbc.update("INSERT INTO university(school_name,province,city,is_985,is_211) "
+                + "VALUES ('测试大学','广东','广州市',1,1)");
+        jdbc.update("INSERT INTO enrollment_plan(province,exam_year,category,batch,school_name,major_name,"
+                + "school_code,major_code,major_group,enroll_type,major_note,subject_requirement,plan_count,tuition) "
+                + "VALUES ('广东',2029,'物理类','本科批','测试大学','数学','1001','01','（201）','普通类',NULL,"
+                + "'首选物理，再选不限',10,5000)");
+        jdbc.update("UPDATE student_profile SET preferred_cities='广州' WHERE user_id=1");
+
+        RecommendRequest request = new RecommendRequest();
+        request.setProvince("广东");
+        request.setCategory("物理类");
+        request.setExamYear(2029);
+        request.setScore(600);
+        request.setRank(30000);
+
+        var matched = recommendations.recommend(request);
+        assertThat(((Number) matched.get("matchedCount")).intValue()).isGreaterThan(0);
+        assertThat(((Map<?, ?>) matched.get("preferencesApplied")).get("cities"))
+                .asList().containsExactly("广州");
+        assertThat(matched).doesNotContainKey("cityFallbackNote");
+
+        // 城市没有可匹配项目时补充其他城市，避免整个结果被清空。
+        jdbc.update("UPDATE student_profile SET preferred_cities='珠海' WHERE user_id=1");
+        var fallback = recommendations.recommend(request);
+        assertThat(((Number) fallback.get("matchedCount")).intValue()).isGreaterThan(0);
+        assertThat(fallback.get("cityFallbackNote").toString()).contains("珠海", "已补充其他城市");
+    }
+
     private long createPlan() {
         PlanRequest request = new PlanRequest();
         request.setName("测试方案");

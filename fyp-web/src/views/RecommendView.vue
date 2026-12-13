@@ -126,8 +126,8 @@
       </el-form>
       <el-alert type="info" :closable="false" show-icon
                 title="修改条件后自动更新推荐。系统按考生选科排除已知不符合要求的专业，资格待核验的项目请查阅招生章程。" />
-      <el-alert v-if="notes" type="warning" :closable="false" show-icon class="guest-tip" :title="notes"
-                :description="priorPlanYear ? `筛选项和专业联想还包含 ${priorPlanYear} 年的记录，选择后会单列历史参考。` : ''" />
+      <el-alert v-if="rankingHint" type="warning" :closable="false" show-icon class="guest-tip"
+                :title="rankingHint" />
       <el-alert v-if="unavailableYear" type="warning" :closable="false" show-icon class="guest-tip"
                 :title="`当前没有 ${form.examYear} 年数据，已保留考生年份和成绩。可手动选择参考年份，切换后会清空原位次。`" />
       <el-alert v-if="!auth.isLoggedIn" type="warning" :closable="false" show-icon class="guest-tip"
@@ -152,11 +152,13 @@
                 :title="result.historyMappingNote" class="history-note" />
       <el-alert v-if="result.historyNote" type="warning" show-icon :closable="false"
                 :title="result.historyNote" class="history-note" />
+      <el-alert v-if="result.cityFallbackNote" type="warning" show-icon :closable="false"
+                :title="result.cityFallbackNote" class="history-note" />
       <el-alert v-if="preferencesText" type="success" show-icon :closable="false"
                 :title="preferencesText" class="history-note" />
       <p class="result-meta">
         {{ result.candidate.subjectChoice || '选科未填写' }} · 选科冲突已排除 {{ result.excludedBySubjects ?? 0 }} 项
-        · 待评估 {{ result.pendingCount ?? 0 }} 项 · 模型 {{ result.modelVersion || '—' }} · 数据 {{ result.dataVersion || '—' }}
+        · 待评估 {{ result.pendingCount ?? 0 }} 项
       </p>
       <div v-if="aiEnabled && result.matchedCount !== 0" class="ai-explain-card">
         <div class="ai-explain-head">
@@ -315,7 +317,7 @@ const form = reactive({
   excludeSpecial: true, limitPerLayer: null,
   studentUserId: null, enrollType: '', subjectChoice: '', maxTuition: null, usePreferences: true
 })
-const { years, scopeCategories, preferredCategory, rankingHint, planYear, priorPlanYear, notes, loadCoverage } =
+const { years, scopeCategories, preferredCategory, rankingHint, planYear, priorPlanYear, loadCoverage } =
   useExamScope(form, false)
 const unavailableYear = computed(() => !years.value.includes(form.examYear))
 const selectableYears = computed(() => [...new Set([profileYear.value, ...years.value].filter(Boolean))])
