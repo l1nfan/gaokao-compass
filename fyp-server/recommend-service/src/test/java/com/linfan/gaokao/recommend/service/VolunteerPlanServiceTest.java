@@ -269,6 +269,76 @@ class VolunteerPlanServiceTest {
         assertThat(firstItem(id).getMajorName()).isEqualTo("数学");
     }
 
+    @Test
+    void planWithoutSubjectChoiceUsesTheProfileSubjects() {
+        JdbcTemplate jdbc = new JdbcTemplate(db);
+        // 使用未被其他用例预热的年份，避免共享的单例目录缓存命中旧数据。
+        jdbc.update("INSERT INTO enrollment_plan(province,exam_year,category,batch,school_name,major_name,"
+                + "school_code,major_code,major_group,enroll_type,major_note,subject_requirement,plan_count,tuition) "
+                + "VALUES ('广东',2027,'物理类','本科批','测试大学','数学','1001','01','（201）','普通类',NULL,"
+                + "'首选物理，再选化学',10,5000)");
+        jdbc.update("UPDATE student_profile SET subject_choice='物理+化学+生物' WHERE user_id=1");
+
+        PlanRequest request = new PlanRequest();
+        request.setName("未填选科的方案");
+        request.setProvince("广东");
+        request.setCategory("物理类");
+        request.setExamYear(2027);
+        request.setScore(600);
+        request.setRankNo(30000);
+        request.setFirstItem(item("数学"));
+        long id = (long) plans.create(request).get("id");
+
+        VolunteerItem evaluated = firstItem(id);
+        assertThat(evaluated.getEligibility()).isEqualTo("MATCH");
+        assertThat(evaluated.getEligibilityNote()).contains("按考生档案选科核验");
+        assertThat(evaluated.getProbability()).isNotNull();
+
+        jdbc.update("UPDATE student_profile SET subject_choice=NULL WHERE user_id=1");
+        request.setName("未填选科且档案无选科");
+        long unknown = (long) plans.create(request).get("id");
+        assertThat(firstItem(unknown).getEligibility()).isEqualTo("UNKNOWN");
+    }
+
+    @Test
+    void confirmedPlanRefreshesEvaluationWithoutChangingContent() {
+        JdbcTemplate jdbc = new JdbcTemplate(db);
+        jdbc.update("INSERT INTO enrollment_plan(province,exam_year,category,batch,school_name,major_name,"
+                + "school_code,major_code,major_group,enroll_type,major_note,subject_requirement,plan_count,tuition) "
+                + "VALUES ('广东',2027,'物理类','本科批','测试大学','数学','1001','01','（201）','普通类',NULL,"
+                + "'首选物理，再选不限',10,5000)");
+        jdbc.update("UPDATE student_profile SET subject_choice='物理+化学+生物' WHERE user_id=1");
+
+        PlanRequest request = new PlanRequest();
+        request.setName("已确认方案");
+        request.setProvince("广东");
+        request.setCategory("物理类");
+        request.setExamYear(2027);
+        request.setScore(600);
+        request.setRankNo(30000);
+        ItemRequest first = item("数学");
+        first.setRemark("锁定备注");
+        request.setFirstItem(first);
+        long id = (long) plans.create(request).get("id");
+        plans.submit(id);
+
+        // 模拟旧版本留下的不完整评估：概率、资格和招生标识都缺失。
+        jdbc.update("UPDATE volunteer_item SET probability=NULL,bucket=NULL,eligibility=NULL,eligibility_note=NULL,"
+                + "history_scope=NULL,major_group=NULL,major_code=NULL,school_code=NULL,enroll_type=NULL WHERE plan_id=?", id);
+        jdbc.update("UPDATE volunteer_plan SET model_version=NULL,data_version=NULL,evaluated_at=NULL WHERE id=?", id);
+
+        var refreshed = plans.recompute(id);
+        assertThat(refreshed).containsEntry("status", "CONFIRMED")
+                .containsEntry("score", 600).containsEntry("rankNo", 30000);
+        VolunteerItem item = firstItem(id);
+        assertThat(item.getProbability()).isNotNull();
+        assertThat(item.getEligibility()).isEqualTo("MATCH");
+        assertThat(item.getMajorGroup()).isEqualTo("（201）");
+        assertThat(item.getMajorCode()).isEqualTo("01");
+        assertThat(item.getRemark()).isEqualTo("锁定备注");
+        assertThat(item.getBatch()).isEqualTo("本科批");
+    }
+
     private long createPlan() {
         PlanRequest request = new PlanRequest();
         request.setName("测试方案");

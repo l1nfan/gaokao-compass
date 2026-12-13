@@ -203,7 +203,9 @@ class AdmissionWorkflowTest {
         var gradient = (Map<String, Object>) plans.assessment(id).get("gradient");
         assertThat(gradient).containsEntry("schoolCount", 1).containsEntry("maxSchoolSharePercent", 100.0);
         assertThat(plans.submit(id)).containsEntry("status", "CONFIRMED").containsEntry("dataVersion", "gd-v1");
-        assertThatThrownBy(() -> plans.recompute(id)).isInstanceOf(BizException.class);
+        // 已确认方案可以刷新评估，但仍不能修改志愿内容。
+        assertThat(plans.recompute(id)).containsEntry("status", "CONFIRMED").containsEntry("dataVersion", "gd-v1");
+        assertThatThrownBy(() -> plans.update(id, new PlanRequest())).isInstanceOf(BizException.class);
         var copy = plans.duplicate(id);
         assertThat(copy).containsEntry("status", "DRAFT").containsEntry("dataVersion", "gd-v1");
         assertThat(plans.compare(List.of(id, (long) copy.get("id")))).containsEntry("versionMismatch", false);

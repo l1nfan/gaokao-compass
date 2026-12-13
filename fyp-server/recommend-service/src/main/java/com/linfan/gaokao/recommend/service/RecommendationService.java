@@ -181,6 +181,9 @@ public class RecommendationService {
         result.put("matchedCount", scored.size() + pending.size());
         result.put("limitPerLayer", limit);
         result.put("layers", layers);
+        if (catalog.singleYearFallback) {
+            result.put("historyNote", "部分项目只有 1 年可比录取记录，概率为降级估计，仅供参考");
+        }
         if (!references.isEmpty()) result.put("historicalReferences", references);
         result.put("filters", filtersEcho(request));
         Map<String, Object> appliedPreferences = new LinkedHashMap<>();

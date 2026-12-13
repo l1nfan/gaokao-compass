@@ -320,9 +320,15 @@ public class VolunteerPlanService {
     @Transactional
     public Map<String, Object> recompute(Long planId) {
         VolunteerPlan plan = lockPlan(planId);
-        ensureEditable(plan);
-        normalizeScoreRank(plan);
-        recomputeItems(plan);
+        boolean confirmed = STATUS_CONFIRMED.equals(plan.getStatus());
+        if (confirmed) {
+            // 已确认方案只刷新评估结果，不修改成绩、顺序或志愿内容，缺失的招生标识按目录补齐。
+            recomputeItems(plan, true);
+        } else {
+            ensureEditable(plan);
+            normalizeScoreRank(plan);
+            recomputeItems(plan, false);
+        }
         return detail(planId);
     }
 
@@ -538,13 +544,15 @@ public class VolunteerPlanService {
         var profile = profileMapper.selectByUserId(source.getStudentUserId() == null ? source.getUserId() : source.getStudentUserId());
         if (profile == null) profile = Map.of();
         var grade = new RankConverter.ScoreRank(draft.getScore(), draft.getRankNo());
+        var choice = evaluationChoice(draft, profile);
         var evaluated = original.stream().map(this::itemFrom).toList();
         var scope = catalog;
-        for (var item : evaluated) evaluate(draft, item, grade, scope, settings, null);
+        for (var item : evaluated) evaluate(draft, item, grade, scope, settings, null, choice, false);
         var before = gradient(evaluated);
         var notes = new ArrayList<String>();
         var proposals = new PlanOptimizer(evaluated, notes).propose(draft, profile, scope, settings,
-                item -> evaluate(draft, item, grade, scope, settings, null));
+                item -> evaluate(draft, item, grade, scope, settings, null, choice, false));
+        if (choice.fromProfile()) notes.add("方案未填选科，本次按考生档案的选科核验。");
         boolean changed = proposals.stream().anyMatch(p -> !Objects.equals(p.previousOrder(), p.item().getSortOrder()));
         var after = proposals.isEmpty() ? before : gradient(proposals.stream().map(PlanOptimization.Proposal::item).toList());
         if (!changed && notes.isEmpty()) notes.add("梯度、院校分布和顺序已满足当前规则，无需生成新草稿。");
@@ -647,10 +655,19 @@ public class VolunteerPlanService {
 
     /** 一个事务内使用同一份参数和数据版本，避免新增后旧志愿仍按不同版本计分。 */
     private List<VolunteerItem> recomputeItems(VolunteerPlan plan) {
-        return evaluatePlan(plan, null, true);
+        return recomputeItems(plan, false);
+    }
+
+    private List<VolunteerItem> recomputeItems(VolunteerPlan plan, boolean fillBlanksOnly) {
+        return evaluatePlan(plan, null, true, fillBlanksOnly);
     }
 
     private List<VolunteerItem> evaluatePlan(VolunteerPlan plan, VolunteerItem changed, boolean changedGrades) {
+        return evaluatePlan(plan, changed, changedGrades, false);
+    }
+
+    private List<VolunteerItem> evaluatePlan(VolunteerPlan plan, VolunteerItem changed, boolean changedGrades,
+                                             boolean fillBlanksOnly) {
         var settings = probabilityService.settings();
         var grade = new RankConverter.ScoreRank(plan.getScore(), plan.getRankNo());
         boolean refresh = changedGrades || !settings.modelVersion().equals(plan.getModelVersion())
@@ -665,12 +682,15 @@ public class VolunteerPlanService {
                 reason = unavailable.getMessage();
             }
         }
+        var choice = catalog == null ? new SubjectChoice(null, false) : evaluationChoice(plan);
+        // 已确认方案的评估读取失败时保留原有结果，不清空概率。
+        if (fillBlanksOnly && catalog == null) return items;
         for (var item : items) {
             if (changed != null && Objects.equals(changed.getId(), item.getId())) continue;
-            evaluate(plan, item, grade, catalog, settings, reason);
+            evaluate(plan, item, grade, catalog, settings, reason, choice, fillBlanksOnly);
             itemMapper.updateById(item);
         }
-        if (changed != null) evaluate(plan, changed, grade, catalog, settings, reason);
+        if (changed != null) evaluate(plan, changed, grade, catalog, settings, reason, choice, fillBlanksOnly);
         boolean evaluated = catalog != null && grade.rank() != null;
         plan.setModelVersion(evaluated ? settings.modelVersion() : null);
         plan.setDataVersion(evaluated ? settings.dataVersion() : null);
@@ -679,8 +699,25 @@ public class VolunteerPlanService {
         return items;
     }
 
+    private record SubjectChoice(String value, boolean fromProfile) {}
+
+    /** 方案未填选科时按考生档案的选科核验，但不写回方案。 */
+    private SubjectChoice evaluationChoice(VolunteerPlan plan) {
+        var profile = profileMapper.selectByUserId(plan.getStudentUserId() == null ? plan.getUserId() : plan.getStudentUserId());
+        return evaluationChoice(plan, profile == null ? Map.of() : profile);
+    }
+
+    private static SubjectChoice evaluationChoice(VolunteerPlan plan, Map<String, Object> profile) {
+        if (StringUtils.hasText(plan.getSubjectChoice())) {
+            return new SubjectChoice(plan.getSubjectChoice().trim(), false);
+        }
+        String fallback = AdmissionCatalog.value(profile, "subjectChoice");
+        return StringUtils.hasText(fallback) ? new SubjectChoice(fallback, true) : new SubjectChoice(null, false);
+    }
+
     private void evaluate(VolunteerPlan plan, VolunteerItem item, RankConverter.ScoreRank grade,
-                          AdmissionCatalog catalog, ModelConfigService.Settings settings, String reason) {
+                          AdmissionCatalog catalog, ModelConfigService.Settings settings, String reason,
+                          SubjectChoice choice, boolean fillBlanksOnly) {
         item.setProbability(null);
         item.setBucket(null);
         item.setPredictedRank(null);
@@ -695,7 +732,7 @@ public class VolunteerPlanService {
         ProbabilityRequest request = new ProbabilityRequest();
         request.setCategory(plan.getCategory());
         request.setExamYear(plan.getExamYear());
-        request.setSubjectChoice(plan.getSubjectChoice());
+        request.setSubjectChoice(choice.value());
         request.setSchoolName(item.getSchoolName());
         request.setSchoolCode(item.getSchoolCode());
         request.setMajorName(item.getMajorName());
@@ -707,17 +744,22 @@ public class VolunteerPlanService {
         var result = probabilityService.evaluate(request, grade, catalog, settings);
         item.setEligibility((String) result.get("eligibility"));
         item.setEligibilityNote((String) result.get("eligibilityNote"));
+        if (choice.fromProfile() && StringUtils.hasText(item.getEligibilityNote())) {
+            item.setEligibilityNote(item.getEligibilityNote() + "（方案未填选科，按考生档案选科核验）");
+        }
         item.setHistoryScope((String) result.get("historyScope"));
         item.setReferenceOnly((Boolean) result.get("referenceOnly"));
         item.setEvaluationReason((String) result.get("reason"));
         if (result.get("historyScope") != null) {
-            item.setBatch((String) result.get("batch"));
-            item.setMajorGroup((String) result.get("majorGroup"));
-            item.setMajorCode((String) result.get("majorCode"));
-            item.setSchoolCode((String) result.get("schoolCode"));
-            item.setEnrollType((String) result.get("enrollType"));
-            item.setMajorNote((String) result.get("majorNote"));
-            item.setSubjectRequirement((String) result.get("subjectRequirement"));
+            // 已确认方案只补空字段，不覆盖用户已确认的院校代码、专业组和批次。
+            item.setBatch(mergeField(result.get("batch"), item.getBatch(), fillBlanksOnly));
+            item.setMajorGroup(mergeField(result.get("majorGroup"), item.getMajorGroup(), fillBlanksOnly));
+            item.setMajorCode(mergeField(result.get("majorCode"), item.getMajorCode(), fillBlanksOnly));
+            item.setSchoolCode(mergeField(result.get("schoolCode"), item.getSchoolCode(), fillBlanksOnly));
+            item.setEnrollType(mergeField(result.get("enrollType"), item.getEnrollType(), fillBlanksOnly));
+            item.setMajorNote(mergeField(result.get("majorNote"), item.getMajorNote(), fillBlanksOnly));
+            item.setSubjectRequirement(mergeField(result.get("subjectRequirement"),
+                    item.getSubjectRequirement(), fillBlanksOnly));
         }
         if (Boolean.TRUE.equals(result.get("available"))) {
             item.setProbability(BigDecimal.valueOf(((Number) result.get("probability")).doubleValue())
@@ -725,6 +767,11 @@ public class VolunteerPlanService {
             item.setBucket((String) result.get("bucket"));
             item.setPredictedRank((Integer) result.get("predictedRank"));
         }
+    }
+
+    private static String mergeField(Object incoming, String current, boolean fillBlanksOnly) {
+        if (fillBlanksOnly && StringUtils.hasText(current)) return current;
+        return incoming == null ? null : String.valueOf(incoming);
     }
 
     private void fillItem(VolunteerItem item, ItemRequest request) {

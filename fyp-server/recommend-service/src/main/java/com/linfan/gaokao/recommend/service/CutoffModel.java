@@ -27,7 +27,16 @@ record CutoffModel(int rank, int year, int score, double sigmaRank, Integer line
 
     static CutoffModel fit(List<Map<String, Object>> rows, int year, String targetBatch, LineDiffCalculator calculator,
                            Map<String, Integer> lines) {
-        if (rows.size() < 2) return null;
+        return fit(rows, year, targetBatch, calculator, lines, false);
+    }
+
+    /**
+     * @param allowSingle 目标年早于历史数据起点时，允许用唯一年份做降级估计。
+     *                    仅由 AdmissionCatalog 在缺少第二年可比记录的目标年启用。
+     */
+    static CutoffModel fit(List<Map<String, Object>> rows, int year, String targetBatch, LineDiffCalculator calculator,
+                           Map<String, Integer> lines, boolean allowSingle) {
+        if (rows.isEmpty() || (!allowSingle && rows.size() < 2)) return null;
         List<Double> ranks = new ArrayList<>();
         List<Integer> years = new ArrayList<>();
         List<Double> diffs = new ArrayList<>();

@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
  */
 final class AdmissionCatalog {
     private static final Pattern GROUP_DECORATION = Pattern.compile("[()（）\\s]");
+    // 原始归档自 2022 年开始，2023 及以前的目标年不可能凑满两年可比记录。
+    private static final int SINGLE_YEAR_FALLBACK_MAX_YEAR = 2023;
     record Course(String school, String major) {}
     record Program(Course course, String batch, String project) {}
     record Group(Program program, String group) {}
@@ -41,6 +43,8 @@ final class AdmissionCatalog {
     final boolean referenceOnly;
     final String coverage;
     final String historyMappingNote;
+    /** 至少一个目标使用了只有 1 年可比记录的降级模型。 */
+    final boolean singleYearFallback;
 
     AdmissionCatalog(List<Map<String, Object>> plans, List<Map<String, Object>> scores,
                      String coverage, String category, String strategy, int examYear,
@@ -96,6 +100,7 @@ final class AdmissionCatalog {
         for (var variant : variants.keySet()) {
             singleGroups.merge(variant.group.program, variant.group.group, (a, b) -> a.equals(b) ? a : "*");
         }
+        boolean singleYearUsed = false;
         for (var entry : variants.entrySet()) {
             var group = entry.getKey().group;
             var row = new LinkedHashMap<>(entry.getValue());
@@ -137,7 +142,10 @@ final class AdmissionCatalog {
             if (!sources.isEmpty()) row.put("mappedSources", sources);
             String scope = evidence(matched, group, !sources.isEmpty(), approximate, multiple, changedCategory);
             // 只缓存与考生成绩无关的模型参数及精简历史，不在每次推荐里重复拟合几万个项目。
-            var model = CutoffModel.fit(matched, examYear, group.program.batch, calculator, lines);
+            // 2022–2023 的目标年只有 1 年可比记录；仍给出降级概率，但必须在依据里标明。
+            boolean allowSingle = !referenceOnly && examYear <= SINGLE_YEAR_FALLBACK_MAX_YEAR && matched.size() == 1;
+            var model = CutoffModel.fit(matched, examYear, group.program.batch, calculator, lines, allowSingle);
+            if (allowSingle && model != null) singleYearUsed = true;
             Target target = new Target(row, group, model, scope, referenceOnly, baselineRank);
             targets.add(target);
             index.computeIfAbsent(group.program.course, k -> new ArrayList<>()).add(target);
@@ -154,6 +162,7 @@ final class AdmissionCatalog {
                 }
             });
         }
+        this.singleYearFallback = singleYearUsed;
         targets.sort(Comparator.comparing((Target t) -> t.text("schoolName"))
                 .thenComparing(t -> t.text("majorName")).thenComparing(t -> t.text("batch"))
                 .thenComparing(t -> t.text("majorGroup")).thenComparing(t -> t.text("enrollType"))
@@ -199,6 +208,7 @@ final class AdmissionCatalog {
         if (changedCategory) scope += " · 科类近似";
         if (!mapped && !approximate) scope += group.group.isEmpty() ? " · 专业汇总" : " · 同组号";
         if (multiple) scope += " · 组内方向汇总";
+        if (matched.size() == 1) scope += " · 仅 1 年可比";
         return scope;
     }
 

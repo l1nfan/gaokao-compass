@@ -187,7 +187,8 @@ public class ProbabilityService {
         } else {
             var model = target.model();
             if (model == null) {
-                result.put("reason", "近三年可比的录取记录不足两年");
+                result.put("reason", target.scope().startsWith("暂无可比")
+                        ? "该年份没有可比的历史录取记录" : "近三年可比的录取记录不足两年");
             } else {
                 model.describe(result, model.predict(grade.rank(), grade.score(), settings), details);
             }
